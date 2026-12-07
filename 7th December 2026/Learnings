@@ -1,0 +1,108 @@
+Snowflake->Data warehouse->cant be downloaded->only online like gmail that runs in cloud and data will be managed by providers->runs only in aws,azure and google
+->developed by 3 people and 2 fron oracle->not use it own cloud it rents from above 3 providers->needs storage and compute->all our data are stored in any of these data
+centers not in snowflake->in amazon as s3 buckets and azure as blob storage or blocks->to run a query we need compute
+Architecture
+  data stored as micropartitions/blocks in db->virtual warehouse for query processing->interact with cloud services
+Flow to get data
+  authentication->query->optimizer->metadata manager->gives data about data location
+Virtual Machine->grp of machines
+  have auto suspend option only for middle query layer
+  no of nodes->no of machines
+  xs->8cpu,16gb ram,200 gb ssd
+  s->double and same inccrements for m,xl,xxl etc
+  max size->4xl to 6xl
+  Data storage
+    columnar->compressed(micropartitions)->size=50mb to 500mv->maybe less than 50mb->aes 256 encrypted->immutable
+
+Create warehouse with gen 2 and medium
+Create a sql file
+
+we can communicate to snowflake in 3 ways
+  web
+  in local machine by installing snowsql and in cmd
+  python in cmd
+
+https://docs.snowflake.com/en/developer-guide/snowpark/index
+https://docs.snowflake.com/en/developer-guide/snowpark/python/setup
+
+2)in local machine
+
+snowsql
+
+snowsql -a jkbhba-
+User: ag76200
+Password:
+
+open cmd->snowsql(command)
+login= snowsql -a username from link->ujkbhba-ag76200
+in cmd->
+select current_user();
+use database SNOWFLAKE_SAMPLE_DATA;
+use schema TPCDS_SF10TCL;
+show tables;
+select * from CALL_CENTER;
+
+3)using python
+python cmd
+
+pip install snowflake-snowpark-python
+
+from snowflake.snowpark import Session
+ 
+# Step 1: Connection parameters
+connection_parameters = {
+    "account": "<YOUR_ACCOUNT_IDENTIFIER>",
+    "user": "<YOUR_USERNAME>",
+    "password": "<YOUR_PASSWORD>",
+    "role": "ACCOUNTADMIN",
+    "warehouse": "COMPUTE_WH",
+    "database": "SNOWFLAKE_SAMPLE_DATA",
+    "schema": "TPCH_SF1"
+}
+ 
+# Step 2: Create Snowpark session
+session = Session.builder.configs(
+    connection_parameters
+).create()
+ 
+print("Connected to Snowflake successfully!")
+ 
+# Step 3: Execute SQL query
+df = session.sql("""
+    SELECT
+        C_CUSTKEY,
+        C_NAME,
+        C_ACCTBAL,
+        C_NATIONKEY
+    FROM SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.CUSTOMER
+    LIMIT 10
+""")
+ 
+# Step 4: Display results
+df.show()
+ 
+# Step 5: Convert to Pandas DataFrame
+pandas_df = df.to_pandas()
+ 
+print("\nPandas DataFrame:")
+print(pandas_df)
+ 
+# Step 6: Close session
+session.close()
+
+
+# Read Snowflake table into Snowpark DataFrame
+customer_df = session.table(
+    "SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.CUSTOMER"
+)
+ 
+# Apply transformations
+result_df = (
+    customer_df
+    .select("C_CUSTKEY", "C_NAME", "C_ACCTBAL")
+    .filter(customer_df["C_ACCTBAL"] > 5000)
+    .sort("C_ACCTBAL", ascending=False)
+)
+ 
+# Display results
+result_df.show(10)

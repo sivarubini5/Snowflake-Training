@@ -1,0 +1,293 @@
+Roles created before dbs.
+Role,Users,DB,Virtual warehouse are created first-> there are some default roles in snowflake which creates these 4
+Db,VM->SYSADMIN
+Roles,new users or ids ->useradmin
+
+now using useradmin create role(data_engineer) and users(de_1)
+
+
+select current_role();
+show roles;
+
+use role useradmin;
+select current_role();
+
+create role data_engineer;
+show roles;
+
+create user de_1
+password='doe'
+must_change_password=false; //ctrl+enter to run
+
+logout and login using this credentials
+but no data engineer role asssigned so logout and login using main credentials and add following code
+
+select current_role();
+grant role data_engineer to user de_1;
+
+alter user de_1 
+set 
+default_role=data_engineer;
+
+now if logout and in you can see data engineer role
+
+-------------------------------
+
+
+-as sysadmin create a new database and a new virtual warehouse and assign them to data engineers so that they can start
+working on this new database ....
+
+use role sysadmin;
+create database project_db; 
+grant all on database project_db to role data_engineer;
+
+create warehouse de_wh
+warehouse_size = 'Medium'
+auto_suspend = 60;
+
+grant all on warehouse de_wh to role data_engineer;
+
+using de_1 account create sql file
+create a new schema and check whether we have access to db using insert,select commands
+
+
+use role data_engineer;
+use warehouse de_wh;
+use database project_db;
+
+create schema project_db.schema1;
+
+create table my_table (
+Name varchar,
+Email varchar)
+
+insert into my_table values (
+'Instructor', 'abc@abc.com');
+
+select * from PROJECT_DB.SCHEMA1.MY_TABLE;
+
+drop table my_table;
+
+azure based data loading:
+
+
+azure-> storage accounts->blob storage->create a storage account
+      ->container->upload data->copy token ans save somewhere locally
+
+snowflake-> 
+
+
+use database project_db;
+use schema schema1;
+
+create stage my_azure_stage1
+url = 'azure://hxwdecstorageaccount.blob.core.windows.net/container1'
+credentials = (azure_sas_token = 'sv=2026-02-06&ss=bfqt&srt=co&sp=rwdlacupiytfx&se=2026-12-25T19:27:45Z&st=2026-12-08T11:12:45Z&spr=https&sig=wUsxUDmKPaLmAD8T6Viqz41I274R2zygV%2BDsQ270FSo%3D');
+
+show stages;
+
+list @my_azure_stage1;//lists all files in stage
+
+select $1 from @my_azure_stage1 limit 10;//shows 1st column of 10 rows
+
+create table my_lineitems
+like SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.LINEITEM;
+
+select * from my_lineitems;
+
+-- now we are loading the azure dataset files in the snowflake table
+copy into my_lineitems
+from @my_azure_stage1;
+
+-------------------lets load customer piped CSV files----------
+--create another stage now
+
+create stage my_azure_stage2
+url = 'azure://hxwdecstorageaccount.blob.core.windows.net/container2'
+credentials = (azure_sas_token = 'sv=2026-02-06&ss=bfqt&srt=co&sp=rwdlacupiytfx&se=2026-12-25T19:27:45Z&st=2026-12-08T11:12:45Z&spr=https&sig=wUsxUDmKPaLmAD8T6Viqz41I274R2zygV%2BDsQ270FSo%3D');
+
+show stages;
+
+list @my_azure_stage2;
+
+select $1,$2,$3 from @my_azure_stage2 limit 10;
+
+--lets create the table 
+create table my_customer (
+Customer_ID numeric,
+Customer_Name varchar,
+Customer_Email varchar,
+Customer_City varchar,
+Customer_State varchar,
+Customer_DOB date
+);
+
+copy into my_customer
+from @my_azure_stage2;
+
+
+file format
+
+
+-------- columns mistmatch
+-What if I need less columsn in the table ----
+create table my_customer_subset (
+Customer_ID numeric,
+Customer_Name varchar,
+Customer_Email varchar
+
+copy into my_customer_subset
+from @my_azure_stage2
+file_format = my_csv_pipe_format;
+
+
+
+---------------What if I need less columsn in the table---------columns mistmatch
+create table my_customer_subset (
+Customer_ID numeric,
+Customer_Name varchar,
+Customer_Email varchar
+);
+
+copy into my_customer_subset
+from @my_azure_stage2
+file_format = my_csv_pipe_format;
+
+--lets update the previous file format which we just created to load data into this subset table
+alter file format my_csv_pipe_format
+set
+type = csv
+field_delimiter = '|'
+skip_header = 1
+ERROR_ON_COLUMN_COUNT_MISMATCH = false;
+
+select * from my_customer_subset;
+
+
+
+
+-- certain columns of our choice-use subquery in copy command to load 
+create table my_customer_subset2 (
+C_Name varchar,  --2nd
+C_Email varchar,  --3rd
+C_DOB date   --6th
+);
+
+copy into my_customer_subset2
+from
+(select $2,$3,$6 from @my_azure_stage2)
+file_format = my_csv_pipe_format;
+
+select * from my_customer_subset2;
+
+
+
+cmd
+
+snowsql
+
+snowsql -a mbemxsz-fv58003
+
+>use warehouse DE_WH;
+
+>use schema project_db. schemal;
+
+create table MY_CUSTOMER_t like my_customer;|
+
+l>select * from MY_CUSTOMER_T;
+
+>copy into MY_CUSTOMER_T
+from @my_azure_stage2
+file_format = my_csv_pipe_format;
+
+
+in cli
+-verify data loaded via SNOWSQL --
+select * from MY_CUSTOMER_T;
+
+using python
+
+run 
+create or replace table my_lineitems
+like SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.LINEITEM;
+it clears all data and creates new table
+
+
+from snowflake.snowpark import Session
+
+# -----------------------------------
+# STEP 1: Connect to Snowflake
+# -----------------------------------
+
+connection_parameters = {
+    "account": "<ACCOUNT_IDENTIFIER>",
+    "user": "<USERNAME>",
+    "password": "<PASSWORD>",
+    "warehouse": "COMPUTE_WH",
+    "database": "PROJECT_DB",
+    "schema": "SCHEMA1",
+    "role": "ACCOUNTADMIN"
+}
+
+session = Session.builder.configs(
+    connection_parameters
+).create()
+
+print("Connected to Snowflake successfully!")
+
+# -----------------------------------
+# STEP 2: List Azure Stage Files
+# -----------------------------------
+
+print("\nFiles available in Azure Stage:")
+
+session.sql("""
+    LIST @MY_AZURE_STAGE1
+""").show()
+
+# -----------------------------------
+# STEP 3: Load Azure Files into Table
+# -----------------------------------
+
+print("\nLoading data into MY_LINEITEMS...")
+
+copy_result = session.sql("""
+    COPY INTO PROJECT_DB.SCHEMA1.MY_LINEITEMS
+    FROM @PROJECT_DB.SCHEMA1.MY_AZURE_STAGE1
+""").collect()
+
+print("\nCOPY INTO Results:")
+
+for row in copy_result:
+    print(row)
+
+# -----------------------------------
+# STEP 4: Verify Record Count
+# -----------------------------------
+
+count_result = session.sql("""
+    SELECT COUNT(*) AS TOTAL_RECORDS
+    FROM PROJECT_DB.SCHEMA1.MY_LINEITEMS
+""").collect()
+
+print("\nTotal Records Loaded:")
+print(count_result[0]["TOTAL_RECORDS"])
+
+# -----------------------------------
+# STEP 5: Display Sample Records
+# -----------------------------------
+
+print("\nSample Lineitem Records:")
+
+session.table(
+    "PROJECT_DB.SCHEMA1.MY_LINEITEMS"
+).show(10)
+
+# -----------------------------------
+# STEP 6: Close Connection
+# -----------------------------------
+
+session.close()
+
+print("\nSnowpark execution completed!")
+

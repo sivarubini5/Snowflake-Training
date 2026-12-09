@@ -29,6 +29,8 @@ alter user de_1
 set 
 default_role=data_engineer;
 
+grant role data_engineer to role sysadmin;
+
 now if logout and in you can see data engineer role
 
 -------------------------------

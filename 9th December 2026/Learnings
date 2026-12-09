@@ -1,0 +1,329 @@
+snowflake knows what datas are loaded previously in load history under information_schema 
+select * from PROJECT_DB.INFORMATION_SCHEMA.LOAD_HISTORY;
+
+"VALIDATION_MODE" used to check for file errors before loading data
+
+The VALIDATION_MODE is a copy option, instructs a COPY statement to
+validate the data to be loaded and return results based on the validation
+option specified.
+No data is loaded when this copy option is specified ..
+
+
+------------------Data Load Validations ------------
+
+create stage my_azure_stage3
+url = 'azure://hxwdecstorageaccount.blob.core.windows.net/container3'
+credentials = (azure_sas_token = 'sv=2026-02-06&ss=bfqt&srt=co&sp=rwdlacupiytfx&se=2026-12-25T19:27:45Z&st=2026-12-08T11:12:45Z&spr=https&sig=wUsxUDmKPaLmAD8T6Viqz41I274R2zygV%2BDsQ270FSo%3D');
+
+list @my_azure_stage3;
+
+ create or replace table emp (
+         first_name string ,
+         last_name string ,
+         email string ,
+         streetaddress string ,
+         city string ,
+         start_date date
+);
+
+copy into emp
+from @my_azure_stage3
+validation_mode = 'return_errors';  --just check for errors in the staged files. This option will not load actual data
+
+select * from emp;
+
+
+-------------------------data loding with error files------------------------------------------------
+
+copy into emp
+from @my_azure_stage3;  --not loading
+
+copy into emp
+from @my_azure_stage3
+on_error = continue;
+
+
+-------------getting to know rejected record in past COPY command -- 
+SELECT * FROM TABLE(VALIDATE(emp, JOB_ID => '01c8f3eb-0002-6a76-0010-2a62000376e2'));
+
+create or replace table rejected_data
+as
+SELECT ERROR,FILE,REJECTED_RECORD FROM TABLE(VALIDATE(emp, JOB_ID => '01c8f3eb-0002-6a76-0010-2a62000376e2'));
+
+select * from rejected_data;
+
+
+-----------------Using INFER SCHEMA Function to identify Column name and also Create a Table
+list @my_azure_stage2;
+select $1,$2 from @my_azure_stage2;
+
+//parse header for CSV
+create file format my_custom_csv_infer
+type = csv 
+field_delimiter = '|'
+parse_header= true;
+
+-- Query the INFER_SCHEMA function.
+SELECT * FROM TABLE (INFER_SCHEMA
+        (
+            LOCATION=>'@my_azure_stage2', FILE_FORMAT=>'my_custom_csv_infer'
+        )
+    );
+
+
+CREATE TABLE my_customer_table
+  USING TEMPLATE (
+    SELECT ARRAY_AGG(OBJECT_CONSTRUCT(*))
+      FROM TABLE(
+        INFER_SCHEMA(
+          LOCATION=>'@my_azure_stage2',
+          FILE_FORMAT=>'my_custom_csv_infer'
+        )
+      ));
+
+select * from my_customer_table;//the columns are shuffled so use matchbycolumnname if inferschema is used
+
+copy into my_customer_table
+from @my_azure_stage2
+FILE_FORMAT=my_custom_csv_infer
+MATCH_BY_COLUMN_NAME = case_insensitive;
+
+select * from my_customer_table;
+
+
+-----------------------------------schema evolution testing-------
+alter file format my_custom_csv_infer
+set
+type = csv 
+field_delimiter = '|'
+parse_header = true
+error_on_column_count_mismatch=false;
+
+ALTER TABLE my_customer_table 
+SET ENABLE_SCHEMA_EVOLUTION = TRUE;
+
+select * from my_customer_table;
+
+copy into my_customer_table
+from @my_azure_stage2
+FILE_FORMAT=my_custom_csv_infer
+MATCH_BY_COLUMN_NAME = case_insensitive;
+
+select * from my_customer_table;
+
+copy into my_customer_table
+from @my_azure_stage2
+FILE_FORMAT=my_custom_csv_infer
+MATCH_BY_COLUMN_NAME = case_insensitive;
+
+
+----------------------json data loading----------------------
+
+load as single column and type variant(for json data only as objects)
+sql->type casting
+----------------------------Data loading JSON (Semi Structured Data)-------------------------
+create schema schema2;
+use schema schema2;
+
+create stage my_azure_json_stage4
+url = 'azure://hxwdecstorageaccount.blob.core.windows.net/container4-json'
+credentials = (azure_sas_token = 'sv=2026-02-06&ss=bfqt&srt=co&sp=rwdlacupiytfx&se=2026-12-25T19:27:45Z&st=2026-12-08T11:12:45Z&spr=https&sig=wUsxUDmKPaLmAD8T6Viqz41I274R2zygV%2BDsQ270FSo%3D');
+
+create file format my_json_format
+type = JSON;
+
+create table my_json_customer_t (
+column1 VARIANT
+);
+
+select * from my_json_customer_t;
+
+copy into my_json_customer_t
+from @my_azure_json_stage4
+file_format = my_json_format;
+
+--type casting query to convert variant to respective native data types
+select
+COLUMN1:first_name::STRING as First_Name,
+COLUMN1:phone::STRING as Contact_Number,
+COLUMN1:city::STRING as Customers_City
+from my_json_customer_t;
+
+select
+COLUMN1:signup_date::DATE as Given_Date,
+from my_json_customer_t;
+
+--------------Complex NESTED JSON File Data Laoding-------
+list @my_azure_json_stage4;
+
+create table order_json_t (
+column1 variant
+);
+
+copy into order_json_t
+from @my_azure_json_stage4/orders_nested.json
+file_format = my_json_format;
+
+select * from order_json_t;
+----------------nested objects--------------
+SELECT 
+    COLUMN1:customer.customer_id::INT AS customer_id,
+    COLUMN1:customer.name::STRING AS customer_name,
+    COLUMN1:customer.email::STRING AS customer_email
+FROM order_json_t;
+
+
+---access nested array inside this table-----
+SELECT 
+  o.column1:order_id::INT AS order_id,
+  o.column1:order_date::DATE AS order_date,
+  myitems.value:product_id::INT AS product_id,
+  myitems.value:product_name::STRING AS product_name,
+  myitems.value:quantity::INT AS quantity,
+  myitems.value:price::DECIMAL(10,2) AS price,
+  (myitems.value:quantity::INT * myitems.value:price::DECIMAL(10,2)) AS line_total
+FROM order_json_t o,
+  LATERAL FLATTEN(input => o.column1:items) myitems;
+
+//create views for frequently used complex queries 
+  create view my_orders_view
+  as
+  SELECT 
+  o.column1:order_id::INT AS order_id,
+  o.column1:order_date::DATE AS order_date,
+  myitems.value:product_id::INT AS product_id,
+  myitems.value:product_name::STRING AS product_name,
+  myitems.value:quantity::INT AS quantity,
+  myitems.value:price::DECIMAL(10,2) AS price,
+  (myitems.value:quantity::INT * myitems.value:price::DECIMAL(10,2)) AS line_total
+FROM order_json_t o,
+  LATERAL FLATTEN(input => o.column1:items) myitems;
+
+  select * from my_orders_view;
+
+
+
+  -- ============================================================================
+-- METHOD 6: HANDLING DEEPLY NESTED JSON
+-- ============================================================================
+
+-- Load complex transactions
+CREATE OR REPLACE TABLE transactions_raw (
+  json_data VARIANT
+);
+
+COPY INTO transactions_raw
+FROM @json_stage/transactions_complex.json
+FILE_FORMAT = json_format_ndjson;
+
+-- Extract multi-level nested data
+SELECT 
+  json_data:transaction_id::STRING AS transaction_id,
+  json_data:timestamp::TIMESTAMP AS timestamp,
+  -- User profile
+  json_data:user.user_id::INT AS user_id,
+  json_data:user.profile.full_name::STRING AS full_name,
+  json_data:user.profile.age::INT AS age,
+  json_data:user.loyalty.tier::STRING AS loyalty_tier,
+  json_data:user.loyalty.points::INT AS loyalty_points,
+  -- Preferences
+  json_data:user.profile.preferences.newsletter::BOOLEAN AS newsletter_subscribed,
+  json_data:user.profile.preferences.notifications.email::BOOLEAN AS email_notifications,
+  -- Cart totals
+  json_data:cart.totals.grand_total::DECIMAL(10,2) AS order_total,
+  -- Device info
+  json_data:metadata.device.type::STRING AS device_type,
+  json_data:metadata.device.os::STRING AS device_os,
+  -- Location
+  json_data:metadata.location.country::STRING AS country,
+  json_data:metadata.location.coordinates.latitude::DECIMAL(10,6) AS latitude,
+  json_data:metadata.location.coordinates.longitude::DECIMAL(10,6) AS longitude
+FROM transactions_raw;
+
+-- Flatten cart items with categories
+SELECT 
+  t.json_data:transaction_id::STRING AS transaction_id,
+  t.json_data:user.user_id::INT AS user_id,
+  items.value:sku::STRING AS product_sku,
+  items.value:name::STRING AS product_name,
+  items.value:category.main::STRING AS main_category,
+  items.value:category.sub::STRING AS sub_category,
+  items.value:pricing.base_price::DECIMAL(10,2) AS base_price,
+  items.value:pricing.final_price::DECIMAL(10,2) AS final_price,
+  items.value:quantity::INT AS quantity
+FROM transactions_raw t,
+  LATERAL FLATTEN(input => t.json_data:cart.items) items;
+
+-- Flatten tags array within items
+SELECT 
+  t.json_data:transaction_id::STRING AS transaction_id,
+  items.value:name::STRING AS product_name,
+  tags.value::STRING AS tag
+FROM transactions_raw t,
+  LATERAL FLATTEN(input => t.json_data:cart.items) items,
+  LATERAL FLATTEN(input => items.value:category.tags) tags;
+
+
+
+  Internal stages
+
+  upload file with data in local c drive folder .it acts as local storage or on premises storage
+in de_1 aacount:
+
+ use schema schema1;
+ 
+ create table my_lineitems_local
+ like my_lineitems;  //used for data load from local on premises 
+
+>snowsq1 -a mbemxsz-fv58003
+>use warehouse DE_WH;
+>use schema project_db. schema1;
+
+>create stage my_int_stage1;
+
+show stages ; //in web it shows new stage with type internal
+ 
+put file://C:\localdata\ *.* @my_int_stage1; 
+
+ //data loaded to stage
+
+list @my_azure_stage1;
+select $1,$2,$3 from @my_azure_stage1 limit 10;
+list @my_int_stage1;
+select $1,$2,$3 from @my_int_stagel limit 10;
+
+copy into my_lineitems_local
+from @my_int_stage1;
+select * from my_lineitems_local limit 100;
+----------------------same but copied use for checking--------------------------------------------------------
+
+-----------------
+de_1#DE_WH@PROJECT_DB.SCHEMA1>create stage my_int_stage1;
+
+de_1#DE_WH@PROJECT_DB.SCHEMA1>put file://C:\localdata\*.* @my_int_stage1;
+----------------------------
+
+list @my_azure_stage1;
+select $1,$2,$3 from @my_azure_stage1 limit 10;
+
+list @my_int_stage1;
+select $1,$2,$3 from @my_int_stage1 limit 10;
+
+copy into my_lineitems_local
+from @my_int_stage1;
+
+select * from my_lineitems_local limit 100;
+--------------------------------------------------------------------------------------------------------------------------
+----------------bat file--------------------
+create a bat file inside script folder in c drive 
+
+abc.bat
+
+
+@echo off
+set SNOWSQL_PWD=doe
+@echo on
+snowsql -a <account-id> -u de_1 -w de_wh -d project_db -s schema1 -f C:\script\copy.txt
+
+
+last see count(*) in web

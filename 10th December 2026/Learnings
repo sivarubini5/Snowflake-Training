@@ -1,0 +1,380 @@
+//Stored procedures with email for bad records
+//in de_1 account
+
+
+------------------------------Data Load Solution with Email Alerting for Rejected Records using Stored Procs------------
+ create schema schema3;
+ use schema schema3;
+
+ CREATE OR REPLACE TABLE emp (
+    first_name   VARCHAR(50),
+    last_name    VARCHAR(50),
+    email        VARCHAR(100),
+    street       VARCHAR(200),
+    city         VARCHAR(100),
+    start_date   DATE
+);
+
+CREATE TABLE IF NOT EXISTS load_audit_log (
+    log_id          NUMBER AUTOINCREMENT PRIMARY KEY,
+    load_run_id     VARCHAR(200),
+    source_file     VARCHAR(500),
+    row_number      NUMBER,
+    rejected_record VARIANT,
+    error_message   VARCHAR(2000),
+    error_column    VARCHAR(200),
+    loaded_rows     NUMBER,
+    failed_rows     NUMBER,
+    logged_at       TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+);
+
+//in main account ui
+-----------------------------
+use role accountadmin;
+
+-- Run as ACCOUNTADMIN
+CREATE OR REPLACE NOTIFICATION INTEGRATION email_notify_int
+  TYPE    = EMAIL
+  ENABLED = TRUE
+  ALLOWED_RECIPIENTS = ('imran1978khan@gmail.com');
+
+-- Grant your working role access to the integration
+GRANT USAGE ON INTEGRATION email_notify_int TO ROLE data_engineer;
+
+
+------------------------
+//in de account
+
+create stage my_azure_json_stage5
+url = 'azure://hxwdecstorageaccount.blob.core.windows.net/container5-emp'
+credentials = (azure_sas_token = 'sv=2026-02-06&ss=bfqt&srt=co&sp=rwdlacupiytfx&se=2026-12-25T19:27:45Z&st=2026-12-08T11:12:45Z&spr=https&sig=wUsxUDmKPaLmAD8T6Viqz41I274R2zygV%2BDsQ270FSo%3D');
+
+list @my_azure_json_stage5;
+
+CREATE OR REPLACE PROCEDURE load_emp_with_audit(
+    stage_path   STRING,
+    admin_email  STRING
+)
+RETURNS VARIANT
+LANGUAGE JAVASCRIPT
+EXECUTE AS CALLER
+AS
+$$
+  // ── STEP 1: createStatement first — needed for getQueryId() ─────────
+  var copyStmt = snowflake.createStatement({ sqlText:
+    "COPY INTO emp " +
+    "FROM " + STAGE_PATH + " " +
+    "FILE_FORMAT = (TYPE = CSV " +
+    "               FIELD_OPTIONALLY_ENCLOSED_BY = '\"' " +
+    "               DATE_FORMAT = 'MM/DD/YYYY' " +
+    "               NULL_IF = ('NULL','null','')) " +
+    "ON_ERROR = CONTINUE"
+  });
+
+  // ── STEP 2: Execute — positional indexes only ────────────────────────
+  // COPY result columns: 1=file, 2=status, 3=rows_parsed,
+  //                      4=rows_loaded, 5=error_limit, 6=errors_seen
+  var copyResult = copyStmt.execute();
+  copyResult.next();
+
+  var sourceFile  = copyResult.getColumnValue(1);
+  var rowsParsed  = copyResult.getColumnValue(3);
+  var rowsLoaded  = copyResult.getColumnValue(4);
+  var errorsCount = copyResult.getColumnValue(6);
+  var jobId       = copyStmt.getQueryId();
+
+  var summary = {
+    job_id:       jobId,
+    source_file:  sourceFile,
+    rows_parsed:  rowsParsed,
+    rows_loaded:  rowsLoaded,
+    errors_found: errorsCount,
+    status:       errorsCount > 0 ? 'COMPLETED_WITH_ERRORS' : 'SUCCESS'
+  };
+
+  // ── STEP 3: If errors — log and email ───────────────────────────────
+  if (errorsCount > 0) {
+
+    // KEY FIX: Let Snowflake SQL handle REJECTED_RECORD directly.
+    // Never pull it into JavaScript — pass all values as SQL literals.
+    // Only pull ERROR and ERROR_COLUMN_NAME into JS for the email body.
+    snowflake.execute({ sqlText:
+      "INSERT INTO load_audit_log " +
+      "(load_run_id, source_file, row_number, " +
+      " rejected_record, error_message, error_column, " +
+      " loaded_rows, failed_rows) " +
+      "SELECT " +
+      "'" + jobId + "', " +
+      "'" + sourceFile + "', " +
+      "ROW_NUMBER, " +
+      "TO_VARIANT(REJECTED_RECORD), " +
+      "ERROR, " +
+      "COLUMN_NAME, " +
+      rowsLoaded + ", " +
+      errorsCount + " " +
+      "FROM TABLE(VALIDATE(emp, JOB_ID => '_last'))"
+    });
+
+    // Now pull just ERROR and ERROR_COLUMN_NAME into JS for the email
+    // These are plain strings — safe to use in JavaScript
+    var valResult = snowflake.execute({
+      sqlText: "SELECT ROW_NUMBER, ERROR, COLUMN_NAME " +
+               "FROM TABLE(VALIDATE(emp, JOB_ID => '_last'))"
+    });
+
+    var rejectedRows = [];
+    while (valResult.next()) {
+      rejectedRows.push({
+        row:    valResult.getColumnValue(1),
+        error:  String(valResult.getColumnValue(2) || 'UNKNOWN'),
+        column: String(valResult.getColumnValue(3) || 'UNKNOWN')
+      });
+    }
+
+    // ── STEP 4: Build email body ─────────────────────────────────────
+    var errorLines = rejectedRows.map(function(r){
+      return '  Row ' + r.row + ' | Column: ' + r.column + ' | ' + r.error;
+    }).join('\n');
+
+    var emailBody =
+      'Snowflake Data Load - Error Notification\n' +
+      '==========================================\n' +
+      'Job ID       : ' + jobId       + '\n' +
+      'Source File  : ' + sourceFile  + '\n' +
+      'Rows Parsed  : ' + rowsParsed  + '\n' +
+      'Rows Loaded  : ' + rowsLoaded  + '\n' +
+      'Rows Rejected: ' + errorsCount + '\n\n' +
+      'REJECTED ROW DETAILS:\n' +
+      errorLines + '\n\n' +
+      'Query audit log:\n' +
+      "SELECT * FROM load_audit_log WHERE load_run_id = '" + jobId + "';";
+
+    // ── STEP 5: Send email ───────────────────────────────────────────
+    snowflake.execute({ sqlText:
+      "CALL SYSTEM$SEND_EMAIL(" +
+      "'email_notify_int', " +
+      "'" + ADMIN_EMAIL + "', " +
+      "'[SNOWFLAKE ALERT] Data Load Errors in EMP table', " +
+      "'" + emailBody.replace(/'/g,"''").replace(/\n/g,'\\n') + "'" +
+      ")"
+    });
+
+    summary.email_sent = true;
+    summary.email_to   = ADMIN_EMAIL;
+  }
+
+  return summary;
+$$;
+//stored procedure will be seen under schema 3
+
+----------------------------------
+CALL load_emp_with_audit(
+    '@MY_AZURE_JSON_STAGE5/employees_good.csv',
+    'nabasri16@gmail.com'
+);
+
+//no errors so no mail received
+
+select * from emp;
+select * from load_audit_log;
+
+//again run till ending $$ symbol and run followin skip call and 2 select statements
+----------------------------------
+CALL load_emp_with_audit(
+    '@MY_AZURE_JSON_STAGE5/employees_errors.csv',
+    'nabasri16@gmail.com'
+);
+
+
+
+----------------------------------------------------------------------------------
+CREATE OR REPLACE TABLE Employee(emp_id INT, emp_name varchar,emp_address varchar);
+
+create sequence if not exists emp_id;
+
+
+CREATE OR REPLACE PROCEDURE employee_insert(name varchar, address varchar)
+RETURNS VARCHAR
+LANGUAGE JAVASCRIPT
+AS
+$$
+var command = "INSERT INTO Employee (emp_id, emp_name, emp_address) VALUES (emp_id.nextval, '"+NAME+"','"+ADDRESS+"')";
+var cmd_dict = {sqlText: command};
+var stmt = snowflake.createStatement(cmd_dict);
+var rs = stmt.execute();
+return 'success';
+$$;
+
+
+CALL employee_insert('Lucas','Los Angeles');
+
+
+
+-------------------------------internal stages---------------------------------
+3types of stages
+  user->for every user has many tales
+  table->automatically for each table can use to reduce cloud cost
+  named->we create one with certain privileges
+//in cmd
+
+snowsql -a rckvrey-kg43829
+User: de_1
+Password:
+
+>select CURRENT_ROLE();//data engineer
+
+>use warehouse DE_WH;
+>use schema project_db.schema2;
+
+use schema schema1;
+show tables;
+
+
+
+//in web de_1 account
+----------------------using table stage-------------------------------------
+use schema schema1;
+select count(*) from my_lineitems_local;
+list @%my_lineitems_local; ---table's stage
+
+
+//in cmd
+--put file://C:\localdata\*.* @%my_lineitems_local;
+//in web
+copy into my_lineitems_local
+from @%my_lineitems_local;
+
+
+----------------------using users stage-------------------------------------
+//web
+use schema schema1;
+select count(*) from my_lineitems_local;
+list @~;    ---user's stage
+//cmd
+--put file://C:\localdata\*.* @~;
+//web
+copy into my_lineitems_local
+from @~;
+
+--------------------------------------------
+//we can write python codees inside snowflake using notebook feature instead of using snowpark api outside
+//using +creaate in web ui and click notebook and connect button in service settings reduce suspend time to 15 mins
+//choose de_wh warehouse
+
+
+from snowflake.snowpark.context import get_active_session
+session = get_active_session()
+
+use schema project_db.schema1  (SQL Cell)
+
+df_orders = session.table("SNOWFLAKE_SAMPLE_DATA.TPCH_SF10.ORDERS")
+df_orders.show(5)
+
+df_orders.groupBy("O_ORDERSTATUS").avg("O_TOTALPRICE").show()
+
+df_orders_table=df_orders.groupBy("O_ORDERSTATUS").avg("O_TOTALPRICE")
+df_orders_table.write.mode("overwrite").save_as_table("saved_table", table_type="transient")
+
+
+--------------corrected code------------------
+[18:07, 10/12/2026] Rithika Hexaware: from snowflake.snowpark.context import get_active_session
+session = get_active_session()
+[18:07, 10/12/2026] Rithika Hexaware: use schema project_db.schema1
+[18:07, 10/12/2026] Rithika Hexaware: df_orders = session.table("SNOWFLAKE_SAMPLE_DATA.TPCH_SF10.ORDERS")
+df_orders.show(5)
+[18:07, 10/12/2026] Rithika Hexaware: df_orders.groupBy("O_ORDERSTATUS").avg("O_TOTALPRICE").show()
+[18:08, 10/12/2026] Rithika Hexaware: df_orders_table=df_orders.groupBy("O_ORDERSTATUS").avg("O_TOTALPRICE")
+df_orders_table.write.mode("overwrite").save_as_table("saved_table", table_type="transient")
+
+--------------------------2nd---------------------------------
+[18:08, 10/12/2026] Deepika Hexaware: from snowflake.snowpark.context import get_active_session
+session = get_active_session()
+[18:08, 10/12/2026] Deepika Hexaware: use schema project_db.schema1 // sql
+[18:09, 10/12/2026] Deepika Hexaware: df_orders = session.table("SNOWFLAKE_SAMPLE_DATA.TPCH_SF10.ORDERS")
+df_orders.show(5)
+df_orders.groupBy("O_ORDERSTATUS").avg("O_TOTALPRICE").show()
+[18:09, 10/12/2026] Deepika Hexaware: df_orders_table=df_orders.groupBy("O_ORDERSTATUS").avg("O_TOTALPRICE")
+df_orders_table.write.mode("overwrite").save_as_table("saved_table", table_type="transient")
+[18:09, 10/12/2026] Deepika Hexaware: manual warehouse connect pannanum d
+[18:10, 10/12/2026] Deepika Hexaware: from snowflake.snowpark.types import StructField, StructType, IntegerType, StringType, VariantType,DateType
+
+myschema = StructType(
+    [StructField("CUSTOMER_ID", IntegerType()),
+     StructField("CUSTOMER_NAME", StringType()),
+     StructField("CUSTOMER_EMAIL", StringType()),
+     StructField("CUSTOMER_CITY", StringType()),
+     StructField("CUSTOMER_STATE", StringType()),
+     StructField("CUSTOMER_DOB", DateType())
+    ])
+[18:10, 10/12/2026] Deepika Hexaware: df_customer = session.read.schema(myschema).options({"field_delimiter": "|", "skip_header": 1}).csv('@project_db.schema1.my_azure_stage1')
+df_customer.copy_into_table("customer_snowpark_table")
+---------------------------------------------------------------------------------
+
+
+
+
+from snowflake.snowpark.types import StructField, StructType, IntegerType, StringType, VariantType,DateType
+
+myschema = StructType(
+    [StructField("CUSTOMER_ID", IntegerType()),
+     StructField("CUSTOMER_NAME", StringType()),
+     StructField("CUSTOMER_EMAIL", StringType()),
+     StructField("CUSTOMER_CITY", StringType()),
+     StructField("CUSTOMER_STATE", StringType()),
+     StructField("CUSTOMER_DOB", DateType())
+    ])
+
+
+df_customer = session.read.schema(myschema).options({"field_delimiter": "|", "skip_header": 1}).csv('@project_db.schema1.my_azure_stage1')
+df_customer.copy_into_table("customer_snowpark_table")
+
+-----------------------------------------------------------------------------------
+tokens are used for temporary work asit expires soon and need to update stages frequently
+so we use url and storage integration object(sio) and account admin it is a permanent  gateway
+
+create new storage account in azure and create new container
+use tenaunt id instead of url under shared access signature give permissions
+
+ login to snowflake as admin
+
+
+ -- Grant your working role access to the integration
+-- Grant your working role access to the integration
+GRANT USAGE ON INTEGRATION email_notify_int TO ROLE data_engineer;
+
+use role accountadmin;
+
+create storage integration my_azure_snowflake_integration
+type = external_stage
+storage_provider = azure
+enabled = true
+azure_tenant_id = 'fe288c08-7682-4038-979d-6b737244917d'
+storage_allowed_locations = ('azure://hxwdecstorageaccountsio.blob.core.windows.net/container1'**,'if many give comma separated'**);
+
+
+
+desc integration my_azure_snowflake_integration; //application of this storage integration object : lfpodisnowflakepacint|
+
+//use this credentials and assign role in microsoft azure and 2 way handshake
+
+//in snowflake  web main acc
+grant usage on integration my_azure_snowflake_integration to role data_engineer;
+
+
+//login using de_1
+
+use schema schema1;
+
+create stage my_azure_sio_stage
+url = 'azure://hxwdecstorageaccountsio.blob.core.windows.net/container1'
+storage_integration = my_azure_snowflake_integration;
+
+show stages;
+
+list @my_azure_sio_stage;
+select $1,$2,$3 from @my_azure_sio_stage limit 100;
+
+create table my_lineitems_new like my_lineitems;
+
+copy into my_lineitems_new
+from @my_azure_sio_stage;

@@ -1,0 +1,349 @@
+Continuous data loading
+  Snowpipe streaming(loads records)
+  Snowpipe (loads files and requires azure)
+Snowpipe Cont data loading:
+  . Snowpipe enables loading data from files as soon as they're
+  available in a stage.
+  . This means you can load data from files in micro-batches,
+  making it available to users within minutes, rather than manually
+  executing COPY statements on a schedule to load larger
+  batches.
+  . A pipe is a named, first-class Snowflake object that contains a
+  COPY statement used by Snowpipe.
+  . The COPY statement identifies the source location of the data
+  files (i.e., a stage) and a target table. All data types are
+  supported, including semi-structured data types such as JSON
+  and Avro.
+
+Summary of Snowpipe
+  . Uses COPY command
+  · Micro-batch data loading
+  · As soon as data becomes available in stage, data loading
+  . Uses server-less architecture i.e. does not uses Virtual Warehouse
+  compute resources, uses its own resources
+  . Automatic loading
+
+
+  Snowpipe:azure strage acc sends notification if files comes -> it is captured by storage account's queue and account admin captures 
+  the notification object and sends to snowpipe and it move to stage and copies to table
+
+Steps:
+  load data after creating all setup as the data should move once uploaded
+  create new storage  account,container
+  create event notification->it moves to queue so 1st config/create queue->events->event subscription->
+check blob created checkbox and fill other details
+  notification object->it receives event and says it received to snowpipe->login as accountadmin->
+
+yesterday created sio  to create enterprise app to get data
+  -to get azure data without token
+  use role accountadmin;
+  
+  create storage integration my_azure_snowflake_integration
+  type = external_stage
+  storage_provider = azure
+  enabled = true
+  azure_tenant_id = 'fe288c08-7602-4038-979d-6b737244917d'
+  storage_allowed_locations = ('azure://hxwdecstorageaccountsio.blob.core.windows.net/container1');
+  
+  desc integration my_azure_snowflake_integration; //application of this storage integration object : lfpodisnowflakepacint
+  grant usage on integration my_azure_snowflake_integration to role data_engineer;
+
+
+similarly create today
+
+-to get azure messages
+use role accountadmin;
+
+create notification integration MY_AZURE_NOTIFICATIONS
+enabled = true
+type = queue
+notification_provider = azure_storage_queue
+azure_storage_queue_primary_uri = 'https://hxwdecsnowpipeaccount. queue.core.windows.net/myqueue'
+azure_tenant_id = 'fe288c08-7602-4038-979d-6b737244917d';
+
+desc integration MY_AZURE_NOTIFICATIONS; //application of this of notification integration object : 6b2bbmsnowflakepacint
+grant usage on integration MY_AZURE_NOTIFICATIONS to role data_engineer; I
+  
+  //to get data -> storage integration
+  //to get messaages -> notification integration
+in that link give permission 
+then give access in azure storage and asign role
+
+create table->using de_1 in snowflake
+
+-- set the context
+use role data_engineer;
+use warehouse de_wh;
+use database project_db;
+create schema streaming_sch;
+use schema streaming_sch;
+
+create table my_lineitems like project_db. schema1.my_lineitems;
+
+
+go to sas in azure and copy token for stage
+create stage-> 
+
+create stage my_azure_streaming_stage
+url = 'azure://hxwdecsnowpipeaccount.blob.core.windows. net/live-data-container'
+credentials = (azure_sas_token = 'sv=2026-02-068ss=bfqtosrt=coasp=rwdlacupiytfxose=2026-12-18T18:46:39Z&st=2026-12-
+11T10:31:39Z&spr=httpsåsig=MSBqL@1CZ9NNDzju6Fwc4CzCA3bJ0opEoLfaHmufa%2B4%3D');
+
+list @my_azure_streaming_stage;
+
+
+
+show integrations;
+
+--- lets create our continuous data loading 'SNOWPIPE' object
+create pipe my_snowpipe
+auto_ingest = true
+integration = my_azure_notifications
+as
+copy into my_lineitems
+from @my_azure_streaming_stage;
+
+//if refresh left side new folder ppes is visible
+
+select system$pipe_status('my_snowpipe');
+select * from my_lineitems;|
+
+//run these 2 again aafter uploading files count increases automatically after uploading files
+
+to pause snowpipe
+
+ALTER PIPE my_snowpipe SET PIPE_EXECUTION_PAUSED = true;
+select system$pipe_status('my_snowpipe');
+
+
+
+
+Snowpipe
+
+Snowpipe continuously loads data from files into standard tables and Apache Iceberg™ tables as the files
+arrive in a stage. You define the load once in a pipe, a schema object that holds a COPY INTO statement, and
+Snowpipe runs that statement for every new file on serverless compute that Snowflake manages. 
+
+Snowpipe streaming:
+
+
+  https://pypi.org/project/snowpipe-streaming/
+
+  Lab:
+  in main account
+    use role sysadmin;
+create database banking_rt;
+grant all on database banking_rt to role data_engineer;
+
+  in de_1 account
+
+  --------------------------------
+USE ROLE DATA_ENGINEER;
+USE WAREHOUSE DE_WH;
+USE DATABASE BANKING_RT;
+CREATE OR REPLACE SCHEMA RAW;
+
+/*
+Schema	Purpose
+RAW	Landing tables (Snowpipe Streaming)
+*/
+
+--Create the Raw Table
+CREATE TABLE RAW_CC_TRANSACTIONS
+(
+    TRANSACTION_ID      NUMBER,
+    CARD_NUMBER         STRING,
+    CUSTOMER_ID         NUMBER,
+    MERCHANT_ID         NUMBER,
+    MERCHANT_NAME       STRING,
+    TERMINAL_ID         STRING,
+    CHANNEL             STRING,
+    TRANSACTION_AMOUNT  NUMBER(12,2),
+    CURRENCY            STRING,
+    CITY                STRING,
+    COUNTRY             STRING,
+    TRANSACTION_TS      TIMESTAMP_NTZ,
+    STATUS              STRING
+);
+-------------------------
+
+2 keys - https://az-pub-bkt.s3.us-east-2.amazonaws.com/hxware/keys.zip
+ private key in app folder
+ public key for data engineers
+
+//in main account
+use role useradmin;
+
+ALTER USER de_1
+SET RSA_PUBLIC_KEY='';//public key in quotes
+
+desc user de_1;
+
+
+C:\course>pip install snowpipe-streaming or python -m pip install snowpipe-streaming
+
+
+
+C:\course
+
+Create a folder
+
+SnowpipeStreamingDemo
+-------------------------------
+Open this folder in VS Code
+
+SnowpipeStreamingDemo
+
+│
+├── app.py
+├── config.py
+├── profile.json
+├── requirements.txt
+├── transaction_generator.py
+└── README.md
+-------------------------------------------------------------
+
+In requirements.txt, Put
+
+snowpipe-streaming==1.6.0
+faker
+
+--------------------
+In profile.json  
+
+{
+  "account": "<locatorid>",//rckvrey-kg43829
+  "user": "DE_1",
+  "url": "https://<locatorid>.snowflakecomputing.com:443",//rckvrey-kg43829
+  "private_key_file": "C:/course/rsa_key.p8",
+  "role": "DATA_ENGINEER"
+}
+
+---------------------------
+In config.py
+
+import json
+
+def load_config():
+
+    with open("profile.json","r") as file:
+        return json.load(file)
+
+------------------------------
+in app.py
+
+"""
+Banking demo using Snowflake Streaming Ingest SDK (High Performance).
+"""
+
+from datetime import datetime
+import uuid
+import os
+import random
+import time
+
+os.environ["SS_LOG_LEVEL"] = "warn"
+
+from snowflake.ingest.streaming import StreamingIngestClient
+
+MAX_ROWS = 100
+DATABASE = "BANKING_RT"
+SCHEMA = "RAW"
+TABLE = "RAW_CC_TRANSACTIONS"
+PIPE = f"{TABLE}-STREAMING"
+
+MERCHANTS = ["Amazon","Flipkart","Reliance Digital","DMart","BigBasket"]
+CITIES = ["Hyderabad","Mumbai","Bengaluru","Delhi"]
+CHANNELS = ["POS","ATM","ONLINE"]
+START_TRANSACTION_ID = 101
+
+def main():
+    print("Starting Snowpipe Streaming Banking Demo...")
+
+    with StreamingIngestClient(
+        client_name=f"BANKING_CLIENT_{uuid.uuid4()}",
+        db_name=DATABASE,
+        schema_name=SCHEMA,
+        pipe_name=PIPE,
+        profile_json="profile.json"
+    ) as client:
+
+        print("Streaming client created successfully.")
+
+        with client.open_channel(f"BANKING_CHANNEL_{uuid.uuid4()}")[0] as channel:
+
+            print(f"Channel opened: {channel.channel_name}")
+
+            for i in range(1, MAX_ROWS + 1):
+
+                row = {
+                    "TRANSACTION_ID": START_TRANSACTION_ID + i,
+                    "CARD_NUMBER": f"411111111111{random.randint(1000,9999)}",
+                    "CUSTOMER_ID": random.randint(1001,1100),
+                    "MERCHANT_ID": random.randint(501,520),
+                    "MERCHANT_NAME": random.choice(MERCHANTS),
+                    "TERMINAL_ID": f"POS{random.randint(1,50):03}",
+                    "CHANNEL": random.choice(CHANNELS),
+                    "TRANSACTION_AMOUNT": round(random.uniform(100,5000),2),
+                    "CURRENCY": "INR",
+                    "CITY": random.choice(CITIES),
+                    "COUNTRY": "India",
+                    "TRANSACTION_TS": datetime.now(),
+                    "STATUS": random.choice(["APPROVED","DECLINED"])
+                }
+
+                channel.append_row(row, str(i))
+
+                if i % 10 == 0:
+                    print(f"Ingested {i} rows...")
+
+                time.sleep(1)
+
+            print("Waiting for commit...")
+
+            def all_rows_committed(token):
+                return token is not None and int(token) >= MAX_ROWS
+
+            channel.wait_for_commit(all_rows_committed, timeout_seconds=120)
+
+            status = channel.get_channel_status()
+
+            print("Streaming completed successfully.")
+            print(f"Committed Offset : {status.latest_committed_offset_token}")
+            print(f"Rows Inserted    : {status.rows_inserted_count}")
+            print(f"Rows Errored     : {status.rows_error_count}")
+
+            if status.rows_error_count > 0:
+                print(f"Last Error       : {status.last_error_message}")
+
+if __name__ == "__main__":
+    main()
+
+select * from raw_cc_transactions;
+
+C:\course\SnowpipeStreamingDemo>python app.py
+
+select * from raw_cc_transactions;
+
+//for each rerun new rows got injested
+  
+  https://docs.snowflake.com/en/user-guide/snowpipe-streaming/data-load-snowpipe-streaming-overview
+
+  https://az-pub-bkt.s3.us-east-2.amazonaws.com/hxware/Hexaware+Set+-+1.zip
+
+https://az-pub-bkt.s3.us-east-2.amazonaws.com/hxware/Hexaware+Set+-+2%2C+3.zip
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  

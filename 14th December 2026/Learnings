@@ -1,0 +1,201 @@
+Types of tables
+
+  External table:
+    tablestructure stays in snowflake but data is outside snowflake.it allows only quering not copy or other commands. it reduces storage cost.
+    External tables reference data files located in a cloud storage
+    (Amazon S3, Google Cloud Storage, or Microsoft Azure) data
+    lake.
+    External tables store file-level metadata about the data files
+    such as the file path, a version identifier, and partitioning
+    information.
+    This enables querying data stored in files in a data lake as if it
+    were inside a database.
+    
+    . External tables can access data stored in any format supported
+    by COPY INTO <table> statements.
+    . External tables are read-only, therefore no DML operations can
+    be performed on them; however, external tables can be used fo
+    query and join operations. Views can be created against
+    external tables.
+    . Querying data stored external to the database is likely to be
+    slower than querying native database tables; however,
+    materialized views based on external tables can improve query
+    performance.
+    · Schema on Read
+    . All external tables include the following columns:
+    
+    · VALUE
+    . A VARIANT type column that represents a single row (as a JSON object row) in
+    the external file.
+    
+    · METADATAFILENAME
+    . A pseudocolumn that identifies the name of each staged data file included in
+    the external table, including its path in the stage.
+
+    use role data_engineer;
+use warehouse de_wh;
+use database project_db;
+-------------------------------------
+create schema tables_schema;
+use schema tables_schema;
+------------------------------------
+create stage my_azure_ext_stage
+url = 'azure://hxwdecstorageaccount.blob.core.windows.net/container6'
+credentials = (azure_sas_token = 'sv=2026-02-06&ss=bfqt&srt=co&sp=rwdlacupiytfx&se=2026-12-25T19:27:45Z&st=2026-12-08T11:12:45Z&spr=https&sig=wUsxUDmKPaLmAD8T6Viqz41I274R2zygV%2BDsQ270FSo%3D');
+
+list @my_azure_ext_stage;
+----------------createing external table---------------
+CREATE EXTERNAL TABLE ext_lineitems_t
+  with location=@my_azure_ext_stage
+  auto_refresh = false
+  file_format = (type = csv);
+
+  select * from ext_lineitems_t;
+
+
+select value:c1::integer as orderkey from ext_lineitems_t limit 10;
+
+  
+CREATE OR REPLACE EXTERNAL TABLE ext_lineitems_t
+(
+        ORDERKEY number AS (value:c1::number),
+        PARTKEY number AS (value:c2::number),
+        SUPPKEY number AS (value:c3::number),
+        LINENUMBER number AS (value:c4::number),
+        QTY number AS (value:c5::number),
+        PRICE number AS (value:c6::number)
+
+)
+  with location=@my_azure_ext_stage
+  auto_refresh = false
+  file_format = (type = csv);
+
+  select * from ext_lineitems_t limit 100;
+  select orderkey,partkey,qty from ext_lineitems_t limit 100; 
+  --NO type casting needed as we have directly embedded the column names in the external table only alongwith VALUE column
+
+
+  -----------
+  select count(*) from ext_lineitems_t;//4lakh 
+  alter external table ext_lineitems_t refresh;
+  select count(*) from ext_lineitems_t;//8lakh
+
+  list @my_azure_stage2;
+  list @project_db.schema1.my_azure_stage2;
+
+
+
+    ---------------External table with stage2-----
+  list @my_azure_stage2;
+  list @project_db.schema1.my_azure_stage2;
+
+--1st
+  create external table customer_ext_t
+  with location = @project_db.schema1.my_azure_stage2
+  auto_refresh = false
+  file_format = (type = csv);
+
+  select * from customer_ext_t;
+  
+  --2nd
+create or replace external table customer_ext_t
+  with location = @project_db.schema1.my_azure_stage2
+  auto_refresh = false
+  file_format = PROJECT_DB.SCHEMA1.MY_CSV_PIPE_FORMAT;
+
+    select * from customer_ext_t;
+
+
+--3rd
+create or replace external table customer_ext_t
+(
+        Cust_ID number AS (value:c1::number),
+        Cust_Name VARCHAR AS (value:c2::VARcHAR),
+        Cust_EMail VARCHAR AS (value:c3::VARCHAR),
+        Cust_City VARCHAR AS (value:c4::VARCHAR),
+        Cust_State VARCHAR AS (value:c5::VARCHAR),
+        Cust_DOB date AS (value:c6::date)
+        
+)
+  with location = @project_db.schema1.my_azure_stage2
+  auto_refresh = false
+  file_format = PROJECT_DB.SCHEMA1.MY_CSV_PIPE_FORMAT;
+
+    select * from customer_ext_t;
+
+------------------------------------------------------------------------------------------------------------------------------
+iceberg table->not created by snowflake
+shared table,cross tool access,others can also modify whereas external taable is only to save storage cost.t start it is in json format
+
+temporary table ->only for that current or active session
+
+---------------TEMPORARY-------
+create TEMPORARY table my_lineitems_tmp
+like PROJECT_DB.SCHEMA1.MY_LINEITEMS;
+
+select * from my_lineitems_tmp;
+
+insert into my_lineitems_tmp
+select * from PROJECT_DB.SCHEMA1.MY_LINEITEMS;
+
+--access it from another worksheet(session) 
+--logout and again login and see
+-------------------------------------------------------------------------------------
+time travel->to restore
+min/default- 1day,max-90 days
+7 days filesafe period
+
+
+------------TIME TRAVEl - DATA PROTECTION from accidental DELETE or UPDATE----
+create schema time_schema;
+use schema time_schema;
+select current_timestamp();
+alter session set TIMEZONE = 'UTC'; //seet ur session time to UTC
+----------------------
+create table customer_t like PROJECT_DB.SCHEMA1.MY_CUSTOMER;  --01:02 PM IST //07:32 AM UTC
+
+list @PROJECT_DB.SCHEMA1.MY_AZURE_STAGE2;
+
+copy into customer_t
+from @PROJECT_DB.SCHEMA1.MY_AZURE_STAGE2/generated_customer_data.csv
+file_format = PROJECT_DB.SCHEMA1.MY_CSV_PIPE_FORMAT;  --100
+//wait for one minute and copy next 
+copy into customer_t
+from @PROJECT_DB.SCHEMA1.MY_AZURE_STAGE2/generated_customer_data2.csv
+file_format = PROJECT_DB.SCHEMA1.MY_CSV_PIPE_FORMAT; --112 (total 212)
+//same wait for 1 minute
+copy into customer_t
+from @PROJECT_DB.SCHEMA1.MY_AZURE_STAGE2/generated_customer_data3.csv
+file_format = PROJECT_DB.SCHEMA1.MY_CSV_PIPE_FORMAT; --103 (315)
+
+-------------lets modify the data---
+select * from customer_t;
+delete from customer_t where CUSTOMER_STATE = 'New South Wales';  --54
+
+-------------------------HOW TO USE TIME TRAVEL--------------
+select * from customer_t;
+//check current time and updat following queries to check rows in past time
+select * from customer_t at(timestamp => '2026-12-14 07:50:00.000 +0000'::timestamp);//316 rows
+select * from customer_t at(timestamp => '2026-12-14 07:48:00.000 +0000'::timestamp);//100 rows
+
+show tables;
+
+drop table project_db.schema2.order_json_t;
+
+
+    
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

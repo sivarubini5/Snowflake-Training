@@ -1,0 +1,305 @@
+Set time to utc for every new login by defsult it is us time
+
+Query id in time travel instead of timestamp:
+  //check query id of prev queries
+  //copy commands
+  01c90f73-0002-6d5d-0010-2a6200050286
+  01c90f74-0002-6d5d-0010-2a62000502aa
+  01c90f75-0002-6da4-0010-2a6200052166
+  //delete command
+  01c90f76-0002-691f-0010-2a620004ce3a
+  
+  select * from customer_t before(statement => '01c90f73-0002-6d5d-0010-2a6200050286'); --before the query executed
+  select * from customer_t at(statement => '01c90f73-0002-6d5d-0010-2a6200050286'); --at /after the moment the query executed
+  
+  select * from customer_t before(statement => '01c90f74-0002-6d5d-0010-2a62000502aa'); --before the query executed
+  select * from customer_t at(statement => '01c90f74-0002-6d5d-0010-2a62000502aa'); --at /after the moment the query executed
+  
+  select * from customer_t before(statement => '01c90f75-0002-6da4-0010-2a6200052166'); --before the query executed
+  select * from customer_t at(statement => '01c90f75-0002-6da4-0010-2a6200052166'); --at /after the moment the query executed
+  
+  select * from customer_t before(statement => '01c90f76-0002-691f-0010-2a620004ce3a'); --before the query executed
+  select * from customer_t at(statement => '01c90f76-0002-691f-0010-2a620004ce3a'); --at /after the moment the query executed
+
+
+  recover
+    partial->>select statement
+    full->>clone
+-------------------How to recover the modified or deleted data-------------
+// table before deleting new south wales daata
+create TEMPORARY table my_recovered_t
+clone
+customer_t before(statement => '01c90f76-0002-691f-0010-2a620004ce3a');
+
+select * from my_recovered_t;
+
+insert into customer_t
+select * from my_recovered_t where CUSTOMER_STATE = 'New South Wales';
+
+select * from customer_t;
+//temporary table automatically deleted but we deleted manually here for safety
+drop table my_recovered_t;
+
+------------------------------Partial restoration--------------------------------
+create table recovered_t
+as select customer_city, customer_name from customer_t before(statement => '01c90f76-0002-691f-0010-2a620004ce3a')
+where customer_state = 'New South Wales';
+
+select * from recovered_t;
+
+drop table recovered_t;
+-----------------------------------------------------------------------------------------
+use schema schema2;
+show tables history;
+show tables history like '%ORDER%';
+undrop table ORDER_JSON_T;
+
+---------------
+
+use schema time_schema;
+show tables;
+
+alter table customer_t 
+set
+data_retention_time_in_days = 30;
+
+
+---------------------------------------------------------------------------------
+
+Zero-copy Clone
+
+· Snowflake allows you to create clones, also known as "zero-copy clones" of tables,
+schemas, and databases in seconds.
+. Snowflake's zero-copy cloning feature provides a convenient way to quickly take a "snapshot" of
+any table, schema, or database and create a derived copy of that object which initially shares the
+underlying storage.
+. The cloned object is writable, and is independent of the clone source.
+. That is, changes made to either the source object or the clone object are not part of the
+other.
+.
+
+When a clone is created of a table, the clone utilizes no storage
+because it shares all the existing micro-partitions of the original table
+at the time it was cloned; however, rows can then be added, deleted,
+or updated in the clone independently from the original table.
+. Each change to the clone results in new micro-partitions that are owned
+exclusively by the clone and are protected through CDP.
+
+. A popular use case for zero-copy cloning is to clone a
+production environment for use by Development & Testing to do
+testing and experimentation on without (1) adversely impacting
+the production environment and (2) eliminating the need to set
+up and manage two separate environments for production and
+Development & Testing.
+
+
+
+
+CLONE->DATA not copied and refers to original micro partitions if modified new micro  partitions are created which need to be  paid 
+  temporary,external tables and internal stages are not cloned
+
+----------------ZERo-COPY Cloning Test for our Database : Project_DB------------
+use schema tables_schema;
+
+create TEMPORARY table my_tmp like PROJECT_DB.SCHEMA1.MY_LINEITEMS;
+
+insert into my_tmp
+select * from PROJECT_DB.SCHEMA1.MY_LINEITEMS;
+
+select * from my_tmp; 
+
+
+//in main account
+
+use role sysadmin;
+
+create database project_db_clone
+clone project_db;
+
+--then verify the internal stage and external table not bing cloned!!
+drop database project_db_clone;
+
+//in de_1
+--------Table data Swapping--------
+use schema schema1;
+show tables;
+
+select * from my_customer;
+
+create table my_customer_clone
+clone my_customer;
+
+select * from my_customer_clone;
+
+update my_customer_clone
+set CUSTOMER_STATE = 'New Delhi'
+where CUSTOMER_STATE = 'NSW';
+
+alter table my_customer
+swap with my_customer_clone; --run this twice
+
+drop table my_customer_clone;
+--------------------
+
+
+
+transient table ->same as regular but time travel is 1day and 0 file safe
+temporary->time travel is 1day within session and 0 file safe
+
+-----------------------------------------------------------------------------------
+Tasks-like airflow whichis 3rd party with licenses but it is free within snowflake 
+
+. Task in Snowflake is used to schedule (SQL) query execution (on the VW which we
+specify) or call to a stored procedure.
+
+. We can create simple tree of tasks to execute queries by creating dependencies
+. Tasks can be combined with table streams (CDC) for continuous ELT Data workflows to
+process recently changed table rows
+. There is no event source that can trigger a task; instead, a task runs on a schedule, which
+can be defined when creating a task (using CREATE TASK) or later (using ALTER TASK).
+
+. Snowflake ensures only one instance of a task with a schedule (i.e. a standalone task or
+the root task in a tree of tasks) is executed at a given time. If a task is still running when
+the next scheduled execution time occurs, then that scheduled time is skipped.
+
+. It is recommended that you analyze the average run time for a given task or tree of tasks
+using a specific warehouse based on warehouse size and clustering, as well as whether
+or not the warehouse is shared by multiple processes or is dedicated to running this
+single task (or tree of tasks).
+
+. A task is queued when other processes are currently using all of the compute resources in
+the warehouse.
+
+. Query the TASK HISTORY table function to verify the task did not run
+
+
+regular intervals->minutes
+if particular time->cron
+
+
+
+
+automate with one example
+//in main account
+----------------lets give permissions on task execution to role data engineer from accountadmin-----------------------------
+use role accountadmin;
+grant execute task on account to role data_engineer;
+
+//in de_1
+
+use role data_engineer;
+use warehouse de_wh;
+use database project_db;
+--------------
+create schema automation_schema;
+use schema automation_schema;
+----------------
+CREATE TABLE EMPLOYEES(EMPLOYEE_NAME VARCHAR DEFAULT 'Instructor',
+                       LOAD_TIME timestamp);
+
+select * from EMPLOYEES;
+                       
+CREATE OR REPLACE TASK EMPLOYEES_TASK
+  WAREHOUSE = DE_WH
+  SCHEDULE = '1 MINUTE'
+AS
+ INSERT INTO EMPLOYEES(LOAD_TIME) VALUES(CURRENT_TIMESTAMP); --command
+
+ show tasks;---UP or STOPPED
+
+ alter task EMPLOYEES_TASK resume;
+
+ select * from EMPLOYEES;
+
+ -------monitor the task---we use TASK HISTORY Function --if up, past and next schedule monitoring
+select *  from table(information_schema.task_history())
+  order by scheduled_time;
+//this is same as yesterdays one task per minute
+
+to stop let us reduce auto suspend count to 3 if we drop a table and 3 inssert attempts faila and task is suspended
+right click explorer to ope in new window,inside project_db,automation_schema,tasks,employeestasks,choose warehouseif asked else click 3 dots in top right,edit,change auto suspend to 3 from 10,save. 
+
+then
+drop table employees;
+show tasks;
+
+
+
+
+. A schedule must be defined for a standalone task or the root
+task in a task tree, or the task will never run.
+. A schedule cannot be specified for child tasks in a task tree
+
+
+
+--------------
+create or replace schema automation_schema;
+use schema automation_schema;
+----------------
+--task1 - table 1
+CREATE TABLE EMPLOYEES(EMPLOYEE_NAME VARCHAR DEFAULT 'Instructor',
+                       LOAD_TIME timestamp);
+                       
+CREATE OR REPLACE TASK EMPLOYEES_TASK
+  WAREHOUSE = de_wh
+  SCHEDULE = '1 MINUTE'
+AS
+ INSERT INTO EMPLOYEES(LOAD_TIME) VALUES(CURRENT_TIMESTAMP);
+---------------------------------------
+-- Child Task2
+CREATE TABLE EMPLOYEES_COPY(EMPLOYEE_NAME VARCHAR,
+                       LOAD_TIME timestamp);
+
+CREATE OR REPLACE TASK EMPLOYEES_COPY_TASK
+  WAREHOUSE = de_wh
+  AFTER EMPLOYEES_TASK
+AS
+INSERT INTO EMPLOYEES_COPY(EMPLOYEE_NAME, LOAD_TIME) SELECT * FROM EMPLOYEES;
+
+show tasks;
+
+--TO START: 1st start child, then parent
+alter task EMPLOYEES_COPY_TASK resume;
+alter task EMPLOYEES_TASK resume;
+
+
+ -------monitor the task---we use TASK HISTORY Function --if up, past and next schedule monitoring
+select *  from table(information_schema.task_history())
+  order by scheduled_time;
+
+select * from employees;
+select * from employees_copy;
+
+
+--TO STOP: Top to bottom
+alter task EMPLOYEES_TASK suspend;
+alter task EMPLOYEES_COPY_TASK suspend;
+
+show tasks;
+
+
+----------------Tasks SCHEDULING using CRON option------
+select current_timestamp();
+alter session set TIMEZONE = 'UTC';
+
+
+create table my_lineitems like PROJECT_DB.SCHEMA1.MY_LINEITEMS;
+
+list @PROJECT_DB.SCHEMA1.MY_AZURE_STAGE1;
+
+CREATE TASK DB_LOAD
+WAREHOUSE = DE_WH
+SCHEDULE = 'USING CRON 45 07 * * * UTC'
+AS
+copy into my_lineitems
+from @PROJECT_DB.SCHEMA1.MY_AZURE_STAGE1;
+
+alter task db_load resume;
+
+
+ -------monitor the task---we use TASK HISTORY Function --if up, past and next schedule monitoring
+select *  from table(information_schema.task_history())
+  order by scheduled_time;
+
+alter task db_load suspend;
+show tasks;

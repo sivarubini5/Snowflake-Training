@@ -1,0 +1,705 @@
+-----------------project2--------------------------------------------
+same snowpipe streaming codes
+
+//in analyst account
+
+
+use role sysadmin;
+GRANT USAGE ON DATABASE banking_rt TO ROLE analyst;
+GRANT USAGE ON ALL SCHEMAS IN DATABASE banking_rt TO ROLE analyst;
+GRANT SELECT ON ALL VIEWS IN DATABASE banking_rt TO ROLE analyst;
+
+
+//in de_1 account continue in snowpipe streaming codes
+
+
+--Create the Raw Table
+CREATE or replace TABLE RAW_CC_TRANSACTIONS
+(
+    TRANSACTION_ID      NUMBER,
+    CARD_NUMBER         STRING,
+    CUSTOMER_ID         NUMBER,
+    MERCHANT_ID         NUMBER,
+    MERCHANT_NAME       STRING,
+    TERMINAL_ID         STRING,
+    CHANNEL             STRING,
+    TRANSACTION_AMOUNT  NUMBER(12,2),
+    CURRENCY            STRING,
+    CITY                STRING,
+    COUNTRY             STRING,
+    TRANSACTION_TS      TIMESTAMP_NTZ,
+    STATUS              STRING
+);
+-------------------------
+
+select * from raw_cc_transactions;
+
+
+
+-----------------recap----------------------
+
+snowpipe streaming->no files,no copy commands
+
+------------------------------layers of today's project-----------------------
+
+raw->curated->dynamic table->mart->util
+
+
+raw table is ready in raw layer already now we are going to create a stream
+
+
+
+use schema banking_rt.raw;
+
+CREATE OR REPLACE STREAM STR_CC_TRANSACTIONS
+ON TABLE BANKING_RT.RAW.RAW_CC_TRANSACTIONS;
+----------------------
+CREATE OR REPLACE SCHEMA CURATED; --De-Duplicated Data
+CREATE OR REPLACE SCHEMA DT;  --Dynamic Table with business metrics for analysis
+CREATE OR REPLACE SCHEMA MART; --BI /Analyst and analyze data
+CREATE OR REPLACE SCHEMA UTILS; -- UDF for data analysis
+
+
+-------------------
+USE SCHEMA CURATED;
+CREATE OR REPLACE TABLE CC_TRANSACTIONS like BANKING_RT.RAW.RAW_CC_TRANSACTIONS;
+
+CREATE TASK MERGE_TASK
+warehouse = DE_WH
+SCHEDULE = '1 MINUTE'
+    WHEN SYSTEM$STREAM_HAS_DATA('BANKING_RT.RAW.STR_CC_TRANSACTIONS')
+as
+MERGE INTO CURATED.CC_TRANSACTIONS T
+USING RAW.STR_CC_TRANSACTIONS S
+ON T.TRANSACTION_ID = S.TRANSACTION_ID
+
+WHEN MATCHED THEN
+UPDATE SET
+    CARD_NUMBER        = S.CARD_NUMBER,
+    CUSTOMER_ID        = S.CUSTOMER_ID,
+    MERCHANT_ID        = S.MERCHANT_ID,
+    MERCHANT_NAME      = S.MERCHANT_NAME,
+    TERMINAL_ID        = S.TERMINAL_ID,
+    CHANNEL            = S.CHANNEL,
+    TRANSACTION_AMOUNT = S.TRANSACTION_AMOUNT,
+    CURRENCY           = S.CURRENCY,
+    CITY               = S.CITY,
+    COUNTRY            = S.COUNTRY,
+    TRANSACTION_TS     = S.TRANSACTION_TS,
+    STATUS             = S.STATUS
+
+WHEN NOT MATCHED THEN
+INSERT (
+    TRANSACTION_ID,
+    CARD_NUMBER,
+    CUSTOMER_ID,
+    MERCHANT_ID,
+    MERCHANT_NAME,
+    TERMINAL_ID,
+    CHANNEL,
+    TRANSACTION_AMOUNT,
+    CURRENCY,
+    CITY,
+    COUNTRY,
+    TRANSACTION_TS,
+    STATUS
+)
+VALUES (
+    S.TRANSACTION_ID,
+    S.CARD_NUMBER,
+    S.CUSTOMER_ID,
+    S.MERCHANT_ID,
+    S.MERCHANT_NAME,
+    S.TERMINAL_ID,
+    S.CHANNEL,
+    S.TRANSACTION_AMOUNT,
+    S.CURRENCY,
+    S.CITY,
+    S.COUNTRY,
+    S.TRANSACTION_TS,
+    S.STATUS
+);
+
+-----------------------------
+USE SCHEMA DT;
+
+CREATE OR REPLACE DYNAMIC TABLE DT_CUSTOMER_SPENDING
+TARGET_LAG = '1 minute'
+WAREHOUSE = DE_WH
+AS
+SELECT
+    CUSTOMER_ID,
+    COUNT(*)                         AS TRANSACTION_COUNT,
+    SUM(TRANSACTION_AMOUNT)          AS TOTAL_SPEND,
+    AVG(TRANSACTION_AMOUNT)          AS AVG_AMOUNT,
+    MAX(TRANSACTION_TS)              AS LAST_TRANSACTION_TS
+FROM CURATED.CC_TRANSACTIONS
+GROUP BY CUSTOMER_ID;
+
+
+CREATE OR REPLACE DYNAMIC TABLE DT_MERCHANT_SUMMARY
+TARGET_LAG = '1 minute'
+WAREHOUSE = DE_WH
+AS
+SELECT
+    MERCHANT_NAME,
+    COUNT(*)                    AS TRANSACTION_COUNT,
+    SUM(TRANSACTION_AMOUNT)     AS TOTAL_REVENUE,
+    AVG(TRANSACTION_AMOUNT)     AS AVG_TRANSACTION,
+    MAX(TRANSACTION_TS)         AS LAST_TRANSACTION
+FROM CURATED.CC_TRANSACTIONS
+GROUP BY MERCHANT_NAME;
+
+
+CREATE OR REPLACE DYNAMIC TABLE DT_CITY_SUMMARY
+TARGET_LAG = '1 minute'
+WAREHOUSE = DE_WH
+AS
+SELECT
+    CITY,
+    COUNT(*)                    AS TRANSACTION_COUNT,
+    SUM(TRANSACTION_AMOUNT)     AS TOTAL_AMOUNT,
+    AVG(TRANSACTION_AMOUNT)     AS AVG_TRANSACTION,
+    MAX(TRANSACTION_TS)         AS LAST_TRANSACTION
+FROM CURATED.CC_TRANSACTIONS
+GROUP BY CITY;
+
+
+-----------------
+USE SCHEMA MART;
+
+CREATE OR REPLACE VIEW VW_CUSTOMER_SPENDING
+AS
+SELECT *
+FROM DT.DT_CUSTOMER_SPENDING;
+
+CREATE OR REPLACE VIEW VW_MERCHANT_PERFORMANCE
+AS
+SELECT *
+FROM DT.DT_MERCHANT_SUMMARY;
+
+CREATE OR REPLACE VIEW VW_CITY_ANALYTICS
+AS
+SELECT *
+FROM DT.DT_CITY_SUMMARY;
+
+-----------------
+show dynamic tables in schema DT;
+show tasks in schema CURATED;
+alter task BANKING_RT.CURATED.MERGE_TASK resume;
+
+RUN TIME
+PIPELINE_NAME
+TASK_NAME
+
+-Audit Schema Overview
+
+The AUDIT schema stores operational metadata about the pipeline rather than business data.
+It provides visibility into pipeline execution, data quality, and processing history.
+In enterprise data engineering, audit tables help operations teams monitor pipelines, troubleshoot failures, and validate that data has been processed correctly.
+
+The audit schema in this lab contains two tables:
+
+PIPELINE AUDIT - Stores information about each pipeline execution.
+DATA_QUALITY_RESULTS - Stores the outcome of automated data quality checks.
+
+AUDIT.PIPELINE_AUDIT
+
+Purpose
+
+The PIPELINE_AUDIT table records each successful pipeline execution.
+It acts as an operational log that shows when the pipeline ran and whether it completed successfully.
+
+Typical Information Stored
+
+Column Description
+Timestamp when the task executed
+Name of the pipeline
+Task responsible for the audit entry
+STATUS SUCCESS or FAILED
+MESSAGE Additional execution details
+
+Business Benefits
+
+Provides an execution history.
+Helps operations teams monitor pipeline health.
+Simplifies troubleshooting.
+Can be integrated with monitoring dashboards.
+
+
+
+Example:
+
+RUN_TIME
+2026-06-28 10:30
+
+PIPELINE NAME
+Snowpipe Streaming
+
+TASK NAME
+
+STATUS
+TASK PIPELINE_AUDIT
+
+SUCCESS
+
+-Similarly
+
+AUDIT.DATA_QUALITY_RESULTS
+
+Purpose
+
+The DATA_QUALITY_RESULTS table stores the results of automated data validation checks performed after the merge into the curated layer.
+
+In this lab, the validation checks for duplicate TRANSACTION_ID values.
+
+Typical Information Stored
+
+Column Description
+Validation execution time
+Name of the validation
+RESULT PASS or FAIL
+FAILED_RECORDS Number of records that failed the validation
+
+-----------------------------------------------------------------------------------continue in same file----------------------------------------
+
+----------------ENHANCING BANKING PROJECT with Audit and Data Quality Checks-
+CREATE SCHEMA AUDIT;
+CREATE SCHEMA ORCHESTRATION;
+
+--Create Audit Table
+CREATE OR REPLACE TABLE BANKING_RT.AUDIT.PIPELINE_AUDIT
+(
+    RUN_TIME          TIMESTAMP,
+    PIPELINE_NAME     STRING,
+    TASK_NAME         STRING,
+    STATUS            STRING,
+    MESSAGE           STRING
+);
+
+--Create Data Quality Results Table
+CREATE OR REPLACE TABLE BANKING_RT.AUDIT.DATA_QUALITY_RESULTS
+(
+    CHECK_TIME        TIMESTAMP,
+    CHECK_NAME        STRING,
+    RESULT            STRING,
+    FAILED_RECORDS    NUMBER
+);
+
+select * from BANKING_RT.AUDIT.PIPELINE_AUDIT;
+select * from BANKING_RT.AUDIT.DATA_QUALITY_RESULTS;
+
+----------------
+
+----------------
+alter task BANKING_RT.CURATED.MERGE_TASK suspend;
+drop task BANKING_RT.CURATED.MERGE_TASK;
+alter dynamic table BANKING_RT.DT.DT_CITY_SUMMARY suspend;
+alter dynamic table BANKING_RT.DT.DT_CUSTOMER_SPENDING suspend;
+alter dynamic table BANKING_RT.DT.DT_MERCHANT_SUMMARY suspend;
+
+
+
+
+
+--------------------------
+USE SCHEMA ORCHESTRATION;
+
+--Create the old Merge Task and new 2 audit tasks here
+CREATE OR REPLACE TASK BANKING_RT.ORCHESTRATION.TASK_MERGE_TRANSACTIONS
+WAREHOUSE = DE_WH
+SCHEDULE = '1 MINUTE'
+WHEN SYSTEM$STREAM_HAS_DATA('BANKING_RT.RAW.STR_CC_TRANSACTIONS')
+AS
+
+MERGE INTO BANKING_RT.CURATED.CC_TRANSACTIONS T
+USING BANKING_RT.RAW.STR_CC_TRANSACTIONS S
+ON T.TRANSACTION_ID = S.TRANSACTION_ID
+
+WHEN MATCHED THEN
+UPDATE SET
+    CARD_NUMBER        = S.CARD_NUMBER,
+    CUSTOMER_ID        = S.CUSTOMER_ID,
+    MERCHANT_ID        = S.MERCHANT_ID,
+    MERCHANT_NAME      = S.MERCHANT_NAME,
+    TERMINAL_ID        = S.TERMINAL_ID,
+    CHANNEL            = S.CHANNEL,
+    TRANSACTION_AMOUNT = S.TRANSACTION_AMOUNT,
+    CURRENCY           = S.CURRENCY,
+    CITY               = S.CITY,
+    COUNTRY            = S.COUNTRY,
+    TRANSACTION_TS     = S.TRANSACTION_TS,
+    STATUS             = S.STATUS
+
+WHEN NOT MATCHED THEN
+INSERT
+(
+TRANSACTION_ID,
+CARD_NUMBER,
+CUSTOMER_ID,
+MERCHANT_ID,
+MERCHANT_NAME,
+TERMINAL_ID,
+CHANNEL,
+TRANSACTION_AMOUNT,
+CURRENCY,
+CITY,
+COUNTRY,
+TRANSACTION_TS,
+STATUS
+)
+
+VALUES
+(
+S.TRANSACTION_ID,
+S.CARD_NUMBER,
+S.CUSTOMER_ID,
+S.MERCHANT_ID,
+S.MERCHANT_NAME,
+S.TERMINAL_ID,
+S.CHANNEL,
+S.TRANSACTION_AMOUNT,
+S.CURRENCY,
+S.CITY,
+S.COUNTRY,
+S.TRANSACTION_TS,
+S.STATUS
+);
+
+
+--Create the Data Quality Task
+CREATE OR REPLACE TASK BANKING_RT.ORCHESTRATION.TASK_DATA_QUALITY_CHECK
+WAREHOUSE = DE_WH
+AFTER BANKING_RT.ORCHESTRATION.TASK_MERGE_TRANSACTIONS
+AS
+
+INSERT INTO BANKING_RT.AUDIT.DATA_QUALITY_RESULTS
+
+SELECT
+CURRENT_TIMESTAMP,
+'Duplicate Transaction IDs',
+
+CASE
+WHEN COUNT(*) = 0 THEN 'PASS'
+ELSE 'FAIL'
+END,
+
+COUNT(*)
+
+FROM
+(
+SELECT TRANSACTION_ID
+FROM BANKING_RT.CURATED.CC_TRANSACTIONS
+GROUP BY TRANSACTION_ID
+HAVING COUNT(*) > 1
+);
+
+
+CREATE OR REPLACE TASK BANKING_RT.ORCHESTRATION.TASK_PIPELINE_AUDIT
+WAREHOUSE = DE_WH
+AFTER BANKING_RT.ORCHESTRATION.TASK_MERGE_TRANSACTIONS
+AS
+
+INSERT INTO BANKING_RT.AUDIT.PIPELINE_AUDIT
+(
+    RUN_TIME,
+    PIPELINE_NAME,
+    TASK_NAME,
+    STATUS,
+    MESSAGE
+)
+
+SELECT
+CURRENT_TIMESTAMP,
+'SNOWPIPE STREAMING',
+'TASK_PIPELINE_AUDIT',
+'SUCCESS',
+'Merge completed successfully';
+
+
+
+----------------
+ALTER TASK BANKING_RT.ORCHESTRATION.TASK_DATA_QUALITY_CHECK RESUME;
+ALTER TASK BANKING_RT.ORCHESTRATION.TASK_PIPELINE_AUDIT RESUME;
+ALTER TASK BANKING_RT.ORCHESTRATION.TASK_MERGE_TRANSACTIONS RESUME;
+
+alter dynamic table BANKING_RT.DT.DT_CITY_SUMMARY resume;
+alter dynamic table BANKING_RT.DT.DT_CUSTOMER_SPENDING resume;
+alter dynamic table BANKING_RT.DT.DT_MERCHANT_SUMMARY resume;
+
+
+
+change id to 101 in app.py and execute the file
+//change the no.of rowsto 10 in app.py and upload again and check duplicates
+
+//change all 6 to suspend 
+
+
+
+----------------------------------------------------------
+
+//change in snowpark app.py
+
+from . snowflake. snowpark .import .Session
+from .snowflake. snowpark. functions import.col, avg, row_number
+
+def initiateSession():
+
+connection_parameters={
+"account": "mbemxsz-fv58003",
+"user": "de_1",
+"password": "doe",
+"role": "data_engineer",
+"warehouse": "de_wh",
+"database": "banking_rt",
+"schema":"curated"
+
+session =. Session.builder.configs(connection_parameters).create()
+return session
+
+session = initiateSession()
+
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+#Read Snowflake Table
+df = session.table("CC_TRANSACTIONS")
+
+#Display Data
+print("First 10 Rows")
+df.show(10)
+
+#Select Specific Columns
+print("Selected Columns")
+
+df.select(
+    "TRANSACTION_ID",
+    "CUSTOMER_ID",
+    "TRANSACTION_AMOUNT",
+    "CITY"
+).show()
+
+#Filter Data
+print("High Value Transactions")
+
+high_value = df.filter(
+    col("TRANSACTION_AMOUNT") > 5000
+)
+
+high_value.show()
+
+
+#Group By
+print("Customer Spending")
+
+customer_spend = (
+    df.group_by("CUSTOMER_ID")
+      .agg(
+          sum("TRANSACTION_AMOUNT").alias("TOTAL_SPEND")
+      )
+)
+
+customer_spend.show()
+
+
+#Sort
+print("Top Customers")
+
+customer_spend.sort(
+    col("TOTAL_SPEND").desc()
+).show()
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+#SNOWPARK UDF DEPLOYMENT for Data Analysis
+session.sql("create stage int_stage").collect()
+
+def calculate_deductions(amount,deduction_percentage):
+  return ((deduction_percentage)/100)*amount
+
+from snowflake.snowpark.functions import udf
+from snowflake.snowpark.types import *
+
+
+session.udf.register(
+    func = calculate_deductions,
+    return_type = FloatType(),
+    input_types = [FloatType(),FloatType()],
+    is_permanent = True,
+    name = 'calculate_deductions',
+    replace = True,
+    stage_location = '@int_stage'
+)
+
+mysql = """select 
+            TRANSACTION_AMOUNT,
+            calculate_deductions(TRANSACTION_AMOUNT,5) 
+        from 
+            BANKING_RT.CURATED.CC_TRANSACTIONS limit 10
+        """
+session.sql(mysql).show()
+
+
+
+
+
+
+
+
+
+------------------------------------complete code-----------------------------------------
+import os
+
+from snowflake.snowpark import Session
+from snowflake.snowpark.functions import col, sum as sum_
+from snowflake.snowpark.types import FloatType
+from snowflake.snowpark.functions import udf
+
+
+# 1. Initiate Snowflake Session
+def initiateSession():
+
+    connection_parameters = {
+        "account": "omjowmo-xd14020",
+        "user": "de_1",
+        "password": os.environ["SNOWFLAKE_PASSWORD"],
+        "role": "DATA_ENGINEER",
+        "warehouse": "DE_WAREHOUSE",
+        "database": "BANKING_RT",
+        "schema": "CURATED"
+    }
+
+    session = Session.builder.configs(connection_parameters).create()
+
+    return session
+
+
+session = initiateSession()
+
+
+# 2. Read Data
+df = session.table("CC_TRANSACTIONS")
+
+
+# 3. Display Data
+print("First 10 Rows")
+df.show(10)
+
+
+# 4. Select Specific Columns
+print("Selected Columns")
+
+df.select(
+    "TRANSACTION_ID",
+    "CUSTOMER_ID",
+    "TRANSACTION_AMOUNT",
+    "CITY"
+).show()
+
+
+# 5. Filter Data
+print("High Value Transactions")
+
+high_value = df.filter(
+    col("TRANSACTION_AMOUNT") > 5000
+)
+
+high_value.show()
+
+
+# 6. Group By
+print("Customer Spending")
+
+customer_spend = (
+    df.group_by("CUSTOMER_ID")
+      .agg(
+          sum_("TRANSACTION_AMOUNT").alias("TOTAL_SPEND")
+      )
+)
+
+customer_spend.show()
+
+
+# 7. Sort
+print("Top Customers")
+
+customer_spend.sort(
+    col("TOTAL_SPEND").desc()
+).show()
+
+
+# 8. Create Internal Stage for UDF
+session.sql("""
+    CREATE STAGE IF NOT EXISTS INT_STAGE
+""").collect()
+
+
+# 9. Define Python UDF
+def calculate_deductions(amount, deduction_percentage):
+
+    return (deduction_percentage / 100) * amount
+
+
+# 10. Register UDF
+session.udf.register(
+    func=calculate_deductions,
+    return_type=FloatType(),
+    input_types=[FloatType(), FloatType()],
+    is_permanent=True,
+    name="CALCULATE_DEDUCTIONS",
+    replace=True,
+    stage_location="@BANKING_RT.CURATED.INT_STAGE"
+)
+
+
+# 11. Execute UDF
+sql_query = """
+    SELECT
+        TRANSACTION_AMOUNT,
+        CALCULATE_DEDUCTIONS(TRANSACTION_AMOUNT, 5) AS DEDUCTION_AMOUNT
+    FROM BANKING_RT.CURATED.CC_TRANSACTIONS
+    LIMIT 10
+"""
+
+session.sql(sql_query).show()
+
+
+
+
+
+
+
+in powershell run this and then python file
+$env:SNOWFLAKE_PASSWORD="snowflake password"

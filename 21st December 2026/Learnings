@@ -1,0 +1,655 @@
+--------------------------------------------------------------UDFs---------------------------------------------------------------------------------------
+ UDF(Python,JS,...)
+
+Returns one value
+Used in SELECT
+Cannot modify tables
+Best for reusable calculations
+
+Snowflake called the Python function once for every row
+100 Rows
+100 Function Calls
+
+
+-------------------------------------------------------------Vectorized UDF----------------------------------------------------------------------------------
+
+processes rows in batches as Pandas DataFrames or Series rather than one row at a time
+
+But now a Vectorized UDF processes an entire Pandas Series (a batch of rows) at once.
+100 Rows
+
+One Pandas Series
+
+One Function Call
+
+100 Results
+That's why it's called Vectorized UDF is generally much faster for analytical workloads.
+
+
+
+CREATE OR REPLACE FUNCTION GET_DISCOUNT(amount FLOAT)
+RETURNS FLOAT
+LANGUAGE PYTHON
+RUNTIME_VERSION='3.11'
+PACKAGES=('pandas')
+HANDLER='calculate_discount'
+AS
+$$
+import pandas as pd
+
+def calculate_discount(amounts: pd.Series) -> pd.Series:
+
+    return amounts * 0.95
+$$;
+
+-----------
+SELECT
+
+TRANSACTION_ID,
+
+TRANSACTION_AMOUNT,
+
+GET_DISCOUNT(TRANSACTION_AMOUNT) AS DISCOUNTED_AMOUNT
+
+FROM BANKING_RT.CURATED.CC_TRANSACTIONS;
+
+
+------------------------------------------------------Stored Procedure----------------------------------------------------------------------------------------------
+
+Can perform multiple operations
+Invoked with CALL
+Can read, insert, update, delete (depending on privileges)
+Best for orchestration and business processes
+
+--------------------example 1----------------------
+CREATE OR REPLACE PROCEDURE GET_TRANSACTION_COUNT()
+RETURNS STRING
+LANGUAGE PYTHON
+RUNTIME_VERSION = '3.11'
+PACKAGES = ('snowflake-snowpark-python')
+HANDLER = 'run'
+AS
+$$
+from snowflake.snowpark import Session
+
+def run(session: Session):
+
+    count = session.sql("""
+
+        SELECT COUNT(*)
+
+        FROM BANKING_RT.CURATED.CC_TRANSACTIONS
+
+    """).collect()[0][0]
+
+    return f"Total Transactions = {count}"
+$$;
+------------
+CALL GET_TRANSACTION_COUNT();
+------------------example 2-----------
+USE SCHEMA PROJECT_DB.SCHEMA1;
+
+CREATE OR REPLACE TABLE Employee(emp_id INT, emp_name varchar,emp_address varchar);
+
+create sequence if not exists emp_id;
+
+CREATE OR REPLACE PROCEDURE employee_insert(name varchar, address varchar)
+RETURNS VARCHAR
+LANGUAGE JAVASCRIPT
+AS
+$$
+var command = "INSERT INTO Employee (emp_id, emp_name, emp_address) VALUES (emp_id.nextval, '"+NAME+"','"+ADDRESS+"')";
+var cmd_dict = {sqlText: command};
+var stmt = snowflake.createStatement(cmd_dict);
+var rs = stmt.execute();
+return 'success';
+$$;
+
+In the first section, we define the SPs name, parameters, return value, and language. Then between the $$, we write the actual code. Now that everything is setup, we can use the SP with the CALL command
+CALL employee_insert('Lucas','Los Angeles');
+CALL employee_insert('Lucas','Los Angeles');
+
+
+UDF->scalar and tabular
+
+-------------------------------------------------------------------scalar udf--------------------------------------------------------------------------------------
+returns 1 value
+
+Create and use a Scalar SQL User Defined Function (UDF).
+------------
+Business Scenario
+
+The bank wants to calculate GST (18%) on every transaction amount
+-------------------
+Instead of repeatedly writing:
+
+TRANSACTION_AMOUNT * 1.18
+
+developers create a reusable function.
+-------------
+USE DATABASE BANKING_RT;
+
+USE SCHEMA UTILS;
+
+CREATE OR REPLACE FUNCTION ADD_GST(amount NUMBER(10,2))
+RETURNS NUMBER(10,2)
+
+AS
+$$
+    amount * 1.18
+$$;
+-------------
+SELECT
+    TRANSACTION_ID,
+    TRANSACTION_AMOUNT,
+    BANKING_RT.UTILS.ADD_GST(TRANSACTION_AMOUNT) AS AMOUNT_WITH_GST
+FROM BANKING_RT.CURATED.CC_TRANSACTIONS;
+------------------
+| Type           | Language   | Returns       |
+| -------------- | ---------- | ------------- |
+| SQL Scalar UDF | SQL        | One value     |
+| Python UDF     | Python     | One value     |
+| Table Function | SQL/Python | Multiple rows |
+
+------------------
+Without UDF
+
+SELECT
+TRANSACTION_AMOUNT,
+TRANSACTION_AMOUNT * 1.18
+FROM CURATED.CC_TRANSACTIONS;
+
+With UDF
+
+SELECT
+TRANSACTION_AMOUNT,
+ADD_GST(TRANSACTION_AMOUNT)
+FROM CURATED.CC_TRANSACTIONS;
+
+------------
+Summary
+
+CREATE FUNCTION
+Scalar SQL UDF
+Calling a UDF
+Reusing business logic
+-----------
+
+----------------------------------------------------------------tabular function-------------------------------------------------------------------------
+
+Objective
+
+Create a Table Function that returns all transactions for a given city in the form of a table
+--------------
+
+Business Scenario
+
+The Operations team wants to retrieve all transactions for a specific city.
+
+Instead of writing:
+
+SELECT *
+FROM BANKING_RT.CURATED.CC_TRANSACTIONS
+WHERE CITY='Hyderabad';
+
+----------------they want to call a reusable function.
+CREATE OR REPLACE FUNCTION GET_TRANSACTIONS_BY_CITY(city_name STRING)
+
+RETURNS TABLE
+(
+    TRANSACTION_ID NUMBER,
+    CUSTOMER_ID NUMBER,
+    TRANSACTION_AMOUNT NUMBER(10,2),
+    CITY STRING,
+    STATUS STRING
+)
+
+AS
+$$
+SELECT
+    TRANSACTION_ID,
+    CUSTOMER_ID,
+    TRANSACTION_AMOUNT,
+    CITY,
+    STATUS
+FROM BANKING_RT.CURATED.CC_TRANSACTIONS
+WHERE CITY = city_name
+$$;
+
+----------------
+SELECT *
+FROM TABLE(
+    BANKING_RT.FUNCTIONS.GET_TRANSACTIONS_BY_CITY('Hyderabad')
+);
+-----------
+SELECT *
+FROM TABLE(
+    BANKING_RT.FUNCTIONS.GET_TRANSACTIONS_BY_CITY('Mumbai')
+);
+---------Diff between Scalar and Tabular 
+
+Scalar Function:
+SELECT
+ADD_GST(1000);
+
+Table Function:
+SELECT *
+FROM TABLE(
+GET_TRANSACTIONS_BY_CITY('Hyderabad')
+);
+
+------------
+| Object           | Returns        | Invoked Using                             |
+| ---------------- | -------------- | ----------------------------------------- |
+| Scalar UDF       | One value      | `SELECT FUNCTION_NAME(...)`               |
+| Python UDF       | One value      | `SELECT FUNCTION_NAME(...)`               |
+| Table Function   | Multiple rows  | `SELECT * FROM TABLE(FUNCTION_NAME(...))` |
+| Stored Procedure | Executes logic | `CALL PROCEDURE_NAME(...)`                |
+
+
+------------------------------------------------------------Streamlit app----------------------------------------------------------------------------------
+Objective
+
+Build a simple Streamlit application inside Snowflake that lets users search banking transactions by Customer ID.
+----------------
+Business Scenario
+
+The Banking Operations team wants a simple application where they can enter a Customer ID and instantly view that customer's transactions.
+---------------
+Create a Streamlit App
+
+In Snowsight:
+
+Go to Projects (or Streamlit, depending on your UI).
+Click + Streamlit App.
+
+Name it:
+Banking Dashboard
+
+---------------
+import streamlit as st
+from snowflake.snowpark.context import get_active_session
+
+session = get_active_session()
+
+st.title("🏦 Banking Transaction Search")
+
+customer_id = st.number_input(
+    "Enter Customer ID",
+    min_value=1,
+    step=1
+)
+
+if st.button("Search"):
+
+    query = f"""
+    SELECT
+        TRANSACTION_ID,
+        CUSTOMER_ID,
+        MERCHANT_NAME,
+        TRANSACTION_AMOUNT,
+        CITY,
+        STATUS
+    FROM BANKING_RT.CURATED.CC_TRANSACTIONS
+    WHERE CUSTOMER_ID = {customer_id}
+    """
+
+    df = session.sql(query).to_pandas()
+
+    st.dataframe(df)
+
+--------------------------------------------------------------Streamlit app 2-----------------------------------------------------------------------
+
+import streamlit as st
+from snowflake.snowpark.context import get_active_session
+
+session = get_active_session()
+
+st.title("🏦 Banking Transaction Search")
+
+customer_id = st.number_input(
+    "Enter Customer ID",
+    min_value=1,
+    step=1
+)
+
+if st.button("Search"):
+
+    query = f"""
+    SELECT
+        TRANSACTION_ID,
+        CUSTOMER_ID,
+        MERCHANT_NAME,
+        TRANSACTION_AMOUNT,
+        BANKING_RT.CURATED.GET_RISK_LEVEL(TRANSACTION_AMOUNT) AS RISK_LEVEL,
+        CITY,
+        STATUS
+    FROM BANKING_RT.CURATED.CC_TRANSACTIONS
+    WHERE CUSTOMER_ID = {customer_id}
+    """
+
+    df = session.sql(query).to_pandas()
+
+    st.dataframe(df)
+
+  ---------------------------------------------------------Streamlit app 3------------------------------------------------------------------------------
+
+  
+#Banking Operations Dashboard using Streamlit in Snowflake
+import streamlit as st
+from snowflake.snowpark.context import get_active_session
+
+# -------------------------------------------------------
+# Connect to Snowflake
+# -------------------------------------------------------
+
+session = get_active_session()
+
+# -------------------------------------------------------
+# Page Title
+# -------------------------------------------------------
+
+st.set_page_config(page_title="Banking Dashboard", layout="wide")
+
+st.title("🏦 Banking Operations Dashboard")
+
+st.markdown("Search and investigate credit card transactions.")
+
+# -------------------------------------------------------
+# Sidebar Filters
+# -------------------------------------------------------
+
+st.sidebar.header("Search Filters")
+
+customer_id = st.sidebar.number_input(
+    "Customer ID",
+    min_value=0,
+    value=0,
+    step=1
+)
+
+city = st.sidebar.selectbox(
+    "City",
+    [
+        "All",
+        "Hyderabad",
+        "Mumbai",
+        "Delhi",
+        "Chennai",
+        "Bangalore"
+    ]
+)
+
+status = st.sidebar.selectbox(
+    "Transaction Status",
+    [
+        "All",
+        "SUCCESS",
+        "FAILED",
+        "PENDING"
+    ]
+)
+
+min_amount = st.sidebar.number_input(
+    "Minimum Transaction Amount",
+    min_value=0,
+    value=0
+)
+
+# -------------------------------------------------------
+# Search Button
+# -------------------------------------------------------
+
+if st.sidebar.button("Search Transactions"):
+
+    query = """
+    SELECT
+        TRANSACTION_ID,
+        CUSTOMER_ID,
+        MERCHANT_NAME,
+        TRANSACTION_AMOUNT,
+        CITY,
+        STATUS,
+        TRANSACTION_TS
+    FROM BANKING_RT.CURATED.CC_TRANSACTIONS
+    WHERE 1=1
+    """
+
+    if customer_id > 0:
+        query += f" AND CUSTOMER_ID = {customer_id}"
+
+    if city != "All":
+        query += f" AND CITY = '{city}'"
+
+    if status != "All":
+        query += f" AND STATUS = '{status}'"
+
+    query += f" AND TRANSACTION_AMOUNT >= {min_amount}"
+
+    query += " ORDER BY TRANSACTION_AMOUNT DESC"
+
+    df = session.sql(query).to_pandas()
+
+    # -------------------------------------------------------
+    # Dashboard Metrics
+    # -------------------------------------------------------
+
+    st.subheader("📊 Dashboard Summary")
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric(
+        "Transactions",
+        len(df)
+    )
+
+    if len(df) > 0:
+
+        col2.metric(
+            "Total Amount",
+            f"₹ {df['TRANSACTION_AMOUNT'].sum():,.2f}"
+        )
+
+        col3.metric(
+            "Highest Transaction",
+            f"₹ {df['TRANSACTION_AMOUNT'].max():,.2f}"
+        )
+
+    else:
+
+        col2.metric("Total Amount", "₹ 0")
+
+        col3.metric("Highest Transaction", "₹ 0")
+
+    # -------------------------------------------------------
+    # Results
+    # -------------------------------------------------------
+
+    st.subheader("Transaction Details")
+
+    st.dataframe(
+        df,
+        use_container_width=True
+    )
+
+    # -------------------------------------------------------
+    # Download Button
+    # -------------------------------------------------------
+
+    csv = df.to_csv(index=False)
+
+    st.download_button(
+        label="📥 Download Report",
+        data=csv,
+        file_name="bank_transactions.csv",
+        mime="text/csv"
+    )
+
+    ----------------------------------------------------------------------Overview-------------------------------------------------------------------------
+
+    Schema
+
+RAW
+CURATED\DT
+MART
+FUNCTIONS'
+ORCHESTRATION
+AUDIT'
+
+Contents
+
+Landing tables, Streams
+Business tables, Dynamic Tables, IceBerg
+Views, Materialized Views
+Scalar UDFs, Python UDFs, Table Functions
+Tasks, Stored Procedures
+Audit and data quality tables
+
+
+--------------------------------------------------------------------------Data Governance---------------------------------------------------------------
+
+data/column masking
+  credit card number should be only visible tod e not customer support that col shouldbe masked for support team
+
+Data Masking / Column Level Security
+
+. Process of hiding original data with modified content
+
+. To protect data that classified as personally identifiable information,
+sensitive personal data, or commercially sensitive data
+
+. Also known as Data Obfuscation
+
+. Used for Column Level Security
+
+  -------------code------------------------
+  select current_role();
+use role useradmin;
+create role customer_support;
+create user cs_1
+password='doe'
+must_change_password=false; 
+grant role customer_support to user cs_1;
+alter user cs_1 
+set 
+default_role=customer_support;
+grant role customer_support to role sysadmin;
+
+
+
+use role sysadmin;
+grant all on database project_db to role customer_support;
+grant all on warehouse de_wh to role customer_support;
+
+
+use role sysadmin;
+
+grant usage on database banking_rt to role customer_support;
+grant usage on schema banking_rt.raw to role customer_support;
+grant select on all tables in schema banking_rt.raw to role customer_support;
+
+create warehouse customer_wh
+warehouse_size = 'SMALL'
+auto_suspend = 60;
+
+grant usage on warehouse customer_wh to role customer_support;
+
+---------------------------
+------DATA MASKING on COLUMNS------
+use role sysadmin;
+use schema banking_rt.raw;
+
+//lets creata a masking policy first  
+select * from BANKING_RT.RAW.RAW_CC_TRANSACTIONS;
+
+CREATE MASKING POLICY CARD_MASK_POLICY
+    AS (card STRING)
+    RETURNS STRING ->
+    CASE
+    WHEN CURRENT_ROLE() IN ('DATA_ENGINEER')
+    THEN card
+    ELSE 'XXXXXXXXXXXX' || RIGHT(card,3)
+    END;
+
+show masking policies;
+desc masking policy CARD_MASK_POLICY;
+
+----------------------------------------lets apply this policy to a particular column of a table------
+    ALTER TABLE BANKING_RT.RAW.RAW_CC_TRANSACTIONS
+    MODIFY COLUMN CARD_NUMBER
+    SET MASKING POLICY CARD_MASK_POLICY;
+
+
+------------------------------------row level masking--------------------------------------------------------
+--------------
+use role useradmin;
+
+create role local_hyderabad_manager;
+create role local_mumbai_manager;
+
+create user hyd_1
+password = 'doe'
+default_role = local_hyderabad_manager
+must_change_password = false;
+
+grant role local_hyderabad_manager to user hyd_1;
+
+create user mb_1
+password = 'doe'
+default_role = local_mumbai_manager
+must_change_password = false;
+
+grant role local_mumbai_manager to user mb_1;
+
+
+use role sysadmin;
+
+grant usage on database banking_rt to role local_hyderabad_manager;
+grant usage on schema banking_rt.raw to role local_hyderabad_manager;
+grant select on all tables in schema banking_rt.raw to role local_hyderabad_manager; 
+
+grant usage on database banking_rt to role local_mumbai_manager;
+grant usage on schema banking_rt.raw to role local_mumbai_manager;
+grant select on all tables in schema banking_rt.raw to role local_mumbai_manager; 
+
+
+---------------------
+use role sysadmin;
+use schema banking_rt.raw;
+
+    CREATE OR REPLACE ROW ACCESS POLICY CITY_POLICY
+    AS (CITY STRING)
+    RETURNS BOOLEAN ->
+
+    CASE
+        WHEN CURRENT_ROLE()='DATA_ENGINEER' THEN TRUE
+        WHEN CURRENT_ROLE()='LOCAL_HYDERABAD_MANAGER' THEN CITY='Hyderabad'
+        WHEN CURRENT_ROLE()='LOCAL_MUMBAI_MANAGER' THEN CITY='Mumbai'
+        ELSE FALSE
+    END;
+
+    ALTER TABLE BANKING_RT.RAW.RAW_CC_TRANSACTIONS
+    ADD ROW ACCESS POLICY CITY_POLICY
+    ON (CITY);
+
+    //check using both cred 
+------------------------------edited------------------------
+
+       ALTER TABLE BANKING_RT.RAW.RAW_CC_TRANSACTIONS
+   DROP ROW ACCESS POLICY CITY_POLICY;
+
+    CREATE OR REPLACE ROW ACCESS POLICY CITY_POLICY
+    AS (CITY STRING)
+    RETURNS BOOLEAN ->
+
+    CASE
+        WHEN CURRENT_ROLE()='DATA_ENGINEER' THEN TRUE
+        WHEN CURRENT_ROLE()='CUSTOMER_SUPPORT' THEN TRUE
+        WHEN CURRENT_ROLE()='LOCAL_HYDERABAD_MANAGER' THEN CITY='Hyderabad'
+        WHEN CURRENT_ROLE()='LOCAL_MUMBAI_MANAGER' THEN CITY='Mumbai'
+        ELSE FALSE
+    END;
+
+    ALTER TABLE BANKING_RT.RAW.RAW_CC_TRANSACTIONS
+    ADD ROW ACCESS POLICY CITY_POLICY
+    ON (CITY);

@@ -1,0 +1,90 @@
+Module 1 - Introduction to Snowflake Cortex
+1. What is Snowflake Cortex?
+
+Snowflake Cortex is Snowflake's integrated AI and ML platform that allows organizations to build and use AI capabilities directly
+within the Snowflake Data Cloud.
+
+It enables users to apply Large Language Models (LLMs), generative AI, semantic search, document intelligence, and AI-powered analytics
+directly on data stored in Snowflake, without necessarily moving that data to an external AI platform.
+
+The key idea is:
+
+Bring AI to the data, rather than moving the data to the AI.
+
+Traditional architecture often looks like:
+
+Business Data
+
+Snowflake
+
+Extract / Export Data
+
+External AI Platform
+
+LLM Processing
+
+Results
+
+Snowflake / Application
+
+
+
+Cortex Search is particularly useful for semantic search and Retrieval-Augmented Generation (RAG) scenarios.
+
+C. Cortex Analyst
+Cortex Analyst allows business users to interact with structured Snowflake data using natural language.
+
+Instead of writing SQL:
+SELECT
+REGION,
+SUM(REVENUE)
+FROM SALES
+GROUP BY REGION;
+
+A business user can ask:
+
+"What was the revenue by region last quarter?"
+
+Cortex Analyst can interpret the question and generate the appropriate SQL against the governed Snowflake data.
+
+Conceptually:
+
+Natural Language Question
+
+Cortex Analyst
+
+SQL Generation (vw)
+
+Snowflake Data
+
+Result
+
+B. Cortex Search
+Cortex Search provides enterprise search capabilities over unstructured data stored in Snowflake.
+
+It can be used to build applications such as:
+
+Enterprise knowledge bases
+HR policy assistants
+Product documentation search
+Customer support knowledge bases
+Internal document search
+
+Example:
+
+Company Policies
+
+Snowflake
+
+Cortex Search
+
+Employee Question
+
+Relevant Information
+
+Cortex Search is particularly useful for semantic search and Retrieval-Augmented Generation (RAG) scenarios.
+
+
+
+cortex agent,search,analyst
+custom tools and business logic

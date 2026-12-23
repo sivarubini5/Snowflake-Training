@@ -203,3 +203,57 @@ select * from SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.CUSTOMER;
 
 show tables;
 
+
+
+----------------------------------------------------------------------Performance testing--------------------------------------------------------------------------------
+in main acc -> new wrehouse test_wh with gen 2,xs,auto-suspend 1 min,uncheck query acceleration->create
+
+
+------- PERF TESTING-
+-- lets create a new basic virtual warehouse with XS size and test a query
+
+-- Using Different 'VW' SIZES
+
+use role accountadmin;
+use warehouse test_wh;
+-----------------------------------------
+USE SCHEMA snowflake_sample_data.tpcds_sf10tcl;
+---test query---------
+select store.s_store_id, item.i_item_id, sum(ss_sales_price) ss_sales_price
+from store_sales
+    ,item
+    ,time_dim, store
+where ss_sold_time_sk = time_dim.t_time_sk
+    and ss_item_sk = item.i_item_sk
+    and ss_store_sk = s_store_sk
+    and time_dim.t_hour = 8
+    and time_dim.t_minute >= 30
+    and store.s_store_name = 'ese'
+group by store.s_store_id, item.i_item_id;
+-----------------------
+
+--XS-2m 50s
+--Change to S and run test query again -1m 21s
+--------------
+alter warehouse test_wh
+set
+warehouse_size = 'SMALL';
+----------------------
+--disable the results cache
+alter session set USE_CACHED_RESULT = FALSE;
+------------------------
+--change to M and run test query again -42s
+alter warehouse test_wh
+set
+warehouse_size = 'MEDIUM';
+
+------------------------
+--change to L and run test query again -23s
+alter warehouse test_wh
+set
+warehouse_size = 'LARGE';
+
+------------------------------------------------------------Adaptive compute------------------------------------------------------------------------
+
+create new wh->test_adaptive_wh,adaptive,2,large
+in same query  page just change wh andexecute same  query it automatically takes large.

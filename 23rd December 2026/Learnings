@@ -1,0 +1,205 @@
+Data sharing (only  if same cloud and same region)
+----------------------------------------------------------------Scenario 1 both have snowflake account-----------------------------------------------------------
+Producers:
+login as account admin and in new sql file
+PRODUCER ACCOUNTS ONLY
+--------------------------------------------------------
+use role sysadmin;
+create database my_database;
+create table customer
+as
+select * from SNOWFLAKE_SAMPLE_DATA.TPCDS_SF10TCL.CUSTOMER;
+-------------------
+use role accountadmin;
+create share producer_account_share;
+grant usage on database my_database to share producer_account_share;
+grant usage on schema my_database.public to share producer_account_share;
+grant select on table my_database.public.customer to share producer_account_share;
+---------------
+
+alter share producer_account_share ADD ACCOUNT = consumer.account;
+//Consumer account : https://ldhktqg-gw22874.snowflakecomputing.com/console/login -- Balaji's Account (CONSUMER ACCOUNT)
+alter share producer_account_share ADD ACCOUNT = ldhktqg.gw22874;
+
+Consumers:
+
+data sharing->external sharing->get data->analyst->get data ->done
+sql file ->select * from SBBILTW_TE22900_PRODUCER_ACCOUNT_SHARE.PUBLIC.CUSTOMER;
+GRANT IMPORTED PRIVILEGES
+ON DATABASE COVID19_EPIDEMIOLOGICAL_DATA
+TO ROLE ANALYST;
+//now can see data which is not in our customer account
+-- login into power bi using
+adminuser
+password
+
+-- then create a report based on above query ---
+
+
+----------------------------------------------------------------Scenario 2 only producer have snowflake account-----------------------------------------------------------
+//producers create a special snowflake account which acts as reader account
+PRODUCER ACCOUNTS ONLY
+--------------------------------------------------------
+
+use role sysadmin;
+
+create database my_database;
+
+create table customer
+as
+select * from SNOWFLAKE_SAMPLE_DATA.TPCDS_SF10TCL.CUSTOMER;
+-------------------------------
+use role accountadmin;
+
+create share producer_account_share;
+
+grant usage on database my_database to share producer_account_share;
+grant usage on schema my_database.public to share producer_account_share;
+grant select on table my_database.public.customer to share producer_account_share;
+
+CREATE MANAGED ACCOUNT tcs_reader_account
+ADMIN_NAME = tcsadmin, 
+ADMIN_PASSWORD = 'ShinyNewP@ssword123',
+TYPE = READER;
+//"url":"https://rckvrey-tcs_reader_account.snowflakecomputing.com"
+
+alter share producer_account_share add account = rckvrey.tcs_reader_account;//dot not hyphen
+
+--open url using the new credentials
+data sharing->external sharing->get data->analyst->get data ->done->new sql file
+use role accountadmin;
+create warehouse mywh;
+select * from RCKVREY_KG43829_PRODUCER_ACCOUNT_SHARE.PUBLIC.CUSTOMER;
+
+--drop reader account
+---------------------------------------------------------------------Marketplace------------------------------------------------------------------------------
+covid 19 data->get data->select that db in a new file
+SELECT   COUNTRY_REGION, SUM(CASES) AS Cases
+FROM     ECDC_GLOBAL
+GROUP BY COUNTRY_REGION;
+
+GRANT IMPORTED PRIVILEGES
+ON DATABASE COVID19_EPIDEMIOLOGICAL_DATA
+TO ROLE ANALYST;
+see diagrams in power bi
+----------------------------------------------------------------------Disaster recovery--------------------------------------------------------------------
+Data replication ->same cloud but different regions
+Accounts->+ account ->aws,us east ohio,bussiness critical
+acc name:usbackeup,user name:admin user2,password(Abcd1234567890),mailid(dummy)
+
+use role orgadmin;
+show accounts;
+
+/*
+RCKVREY.KG43829  ---main account
+RCKVREY.USBACKUP ---backup account
+*/
+
+SELECT SYSTEM$GLOBAL_ACCOUNT_SET_PARAMETER('RCKVREY.KG43829', 'ENABLE_ACCOUNT_DATABASE_REPLICATION', 'true');
+SELECT SYSTEM$GLOBAL_ACCOUNT_SET_PARAMETER('RCKVREY.USBACKUP', 'ENABLE_ACCOUNT_DATABASE_REPLICATION', 'true');
+
+use role accountadmin;
+
+CREATE FAILOVER GROUP dr_failover_group
+    OBJECT_TYPES =
+        DATABASES,
+        ROLES,
+        USERS,
+        WAREHOUSES,
+        INTEGRATIONS,
+        NETWORK POLICIES,
+        RESOURCE MONITORS
+    ALLOWED_INTEGRATION_TYPES =
+        STORAGE INTEGRATIONS,
+        NOTIFICATION INTEGRATIONS,
+        API INTEGRATIONS,
+        SECURITY INTEGRATIONS
+    ALLOWED_DATABASES = BANKING_RT,PARKING_DB,PROJECT_DB,PROJECT_DB2
+    ALLOWED_ACCOUNTS = Backup.account;
+
+//login to backup link with creds
+execute in vs code
+
+from snowflake.snowpark import Session
+
+def initiateSession():
+
+    connection_parameters = {
+        "account": "rckvrey-kg43829",
+        "user": "de_1",
+        "password": "doe",
+        "role": "DATA_ENGINEER",
+        "warehouse": "DE_WH",
+        "database": "PARKING_DB",
+        "schema": "PROD_SCH"
+    }
+
+    session = Session.builder.configs(connection_parameters).create()
+    return session
+
+
+session = initiateSession()
+
+# Read Snowflake Table
+df = session.table("NY_PARKING_TABLE")
+
+# Display Data
+print("First 10 Rows")
+df.show(10)
+
+# Select Specific Columns
+print("Selected Columns")
+
+df.select(
+    "SUMMONS_NUMBER",
+    "PLATE_ID",
+    "VEHICLE_BODY_TYPE",
+    "VEHICLE_MAKE"
+).show()
+
+# Close session
+session.close()
+
+
+
+----in SECONDARY snowflake acc----------------------
+use role accountadmin;
+
+CREATE FAILOVER GROUP dr_failover_group
+AS REPLICA OF 
+primary.account.dr_failover_group;
+
+----in primary snowflake acc----------------------
+        use role accountadmin;
+
+    create user adminuser2
+    password = 'Abc1234567890abc'
+    default_role = accountadmin
+    must_change_password = false;
+
+    grant role accountadmin to user adminuser2;
+
+    ----in SECONDARY snowflake acc----------------------
+ALTER FAILOVER GROUP dr_failover_group REFRESH;  --(try to pull the data and all objects from primary)
+
+
+//change account in vs code to usbackup
+
+--FROM SECONDARY----------
+------------------------
+show databases;
+show roles;
+show warehouses;
+------------------
+
+---from primary account
+
+use role data_engineer;
+use schema parking_db.prod_sch;
+
+create table customer1
+as
+select * from SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.CUSTOMER;
+
+show tables;
+
